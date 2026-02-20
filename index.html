@@ -1,0 +1,1505 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LærbarXR Builder</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --bg:#f8f9fa;
+  --surface:#ffffff;
+  --border:#e1e4e8;
+  --text:#24292f;
+  --accent:#0969da;
+  --accent-hover:#0860ca;
+  --green:#1a7f37;
+  --red:#d1242f;
+  --muted:#6e7781;
+  --grid:#e8eaed;
+  --shadow:0 1px 3px rgba(31,35,40,0.12);
+  --shadow-lg:0 8px 24px rgba(140,149,159,0.2);
+}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;
+  background:var(--bg);color:var(--text);height:100vh;overflow:hidden
+}
+
+/* Layout */
+.app{display:flex;height:100vh}
+.panel{width:450px;background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;box-shadow:var(--shadow); z-index:20;}
+.canvas-wrap{flex:1;position:relative;overflow:hidden;background:var(--bg)}
+.canvas{
+  width:100%;height:100%;position:relative;
+  background-image:radial-gradient(circle,#d4d4d8 1px,transparent 1px);
+  background-size:20px 20px;
+}
+
+/* Panel Sections */
+.panel-header{padding:20px;border-bottom:1px solid var(--border)}
+.panel-header h1{font-size:20px;font-weight:600;margin-bottom:12px}
+.panel-tools{padding:12px 16px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:8px;background:#fafbfc}
+.panel-content{flex:1;overflow-y:auto;padding:16px}
+.panel-footer{padding:16px;border-top:1px solid var(--border);background:#fafbfc}
+
+/* Inspector */
+.inspector{display:none;animation:slideIn 0.3s ease}
+.inspector.active{display:block}
+@keyframes slideIn{from{opacity:0;transform:translateY(-10px)}to{opacity:1;transform:translateY(0)}}
+
+/* Buttons & Inputs */
+.btn{
+  background:var(--accent);border:none;border-radius:6px;padding:8px 16px;
+  color:#fff;cursor:pointer;font-size:13px;font-weight:500;
+  transition:all 0.2s;display:inline-flex;align-items:center;justify-content:center;gap:6px
+}
+.btn:hover{background:var(--accent-hover);transform:translateY(-1px);box-shadow:var(--shadow)}
+.btn.secondary{background:transparent;border:1px solid var(--border);color:var(--text)}
+.btn.secondary:hover{background:#f6f8fa;border-color:var(--accent)}
+.btn.mini{padding:6px 10px;font-size:12px}
+.btn.danger{background:var(--red)}
+.btn.success{background:var(--green)}
+.btn:disabled{opacity:0.5;cursor:not-allowed}
+
+input,textarea,select{
+  width:100%;background:var(--surface);border:1px solid var(--border);
+  border-radius:6px;padding:8px 12px;color:var(--text);font-size:13px;
+  transition:border 0.2s
+}
+input[type="color"]{padding:2px 4px;height:30px;cursor:pointer;}
+input[type="range"]{padding:0;height:4px;background:var(--border);appearance:none;border-radius:2px;cursor:pointer;}
+input[type="range"]::-webkit-slider-thumb{appearance:none;width:12px;height:12px;background:var(--accent);border-radius:50%;}
+input:focus,textarea:focus,select:focus{
+  outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(9,105,218,0.1)
+}
+label{
+  display:block;margin:0 0 6px;font-size:12px;font-weight:600;color:var(--text)
+}
+
+.field-group{
+  background:var(--surface);border:1px solid var(--border);
+  border-radius:8px;padding:16px;margin-bottom:16px
+}
+.field-group h3{font-size:14px;font-weight:600;margin-bottom:12px;color:var(--text)}
+
+.slider-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.slider-row label { margin:0; font-size: 11px; flex:1; display:flex; flex-direction:column; font-weight:normal; }
+.slider-row input[type=range] { width: 100%; margin-top: 4px; }
+
+/* Nodes */
+.node{
+  position:absolute;width:160px;height:120px;border-radius:12px;
+  background:var(--surface);border:2px solid var(--border);
+  cursor:move;transition:all 0.2s;overflow:hidden;box-shadow:var(--shadow);
+  z-index:10;
+}
+.node:hover{transform:scale(1.02);box-shadow:var(--shadow-lg)}
+.node.selected{
+  border-color:var(--accent);
+  box-shadow:0 0 0 3px rgba(9,105,218,0.1),var(--shadow-lg)
+}
+.node.start{border-color:var(--green)}
+
+.node-thumb{
+  position:absolute;inset:0;background-size:cover;
+  background-position:center;opacity:0.3
+}
+.node-content{
+  position:relative;height:100%;display:flex;flex-direction:column;
+  padding:12px
+}
+.node-title{font-size:13px;font-weight:600;margin-bottom:4px;word-break:break-word;}
+.node-type{font-size:11px;color:var(--muted);margin-bottom:8px}
+.node-icons{
+  position:absolute;bottom:8px;left:12px;display:flex;gap:4px;
+  font-size:14px
+}
+.node-badge{
+  position:absolute;top:8px;right:8px;background:var(--green);
+  color:#fff;padding:2px 8px;border-radius:4px;font-size:10px;font-weight:600
+}
+
+/* Connections */
+.connection{
+  position:absolute;pointer-events:none;z-index:1;width:100%;height:100%;left:0;top:0;
+}
+.connection svg{position:absolute;width:100%;height:100%;overflow:visible;}
+.connection path{fill:none;stroke-width:2;stroke-linecap:round;transition:stroke 0.3s, stroke-width 0.3s;}
+.connection.default path{stroke:#a0aec0;stroke-dasharray:5,5;animation:dash-flow 20s linear infinite;}
+.connection.correct path{stroke:var(--green);stroke-width:3;stroke-dasharray:8,4;animation:dash-flow-fast 10s linear infinite;}
+.connection.incorrect path{stroke:var(--red);stroke-width:2;stroke-dasharray:4,8;animation:dash-flow 15s linear infinite;}
+@keyframes dash-flow{to{stroke-dashoffset:-100}}
+@keyframes dash-flow-fast{to{stroke-dashoffset:-60}}
+
+/* Add Menu */
+.add-menu{position:fixed;bottom:24px;right:24px;z-index:100}
+.add-btn{
+  width:56px;height:56px;border-radius:50%;background:var(--accent);
+  border:none;color:#fff;font-size:24px;cursor:pointer;
+  box-shadow:0 4px 12px rgba(9,105,218,0.3);transition:all 0.3s
+}
+.add-btn:hover{transform:rotate(90deg) scale(1.1);background:var(--accent-hover)}
+.add-options{
+  position:absolute;bottom:70px;right:0;display:none;
+  flex-direction:column;gap:8px;min-width:150px
+}
+.add-options.show{display:flex}
+.add-opt{
+  background:var(--surface);border:1px solid var(--border);
+  padding:10px 16px;border-radius:8px;white-space:nowrap;
+  cursor:pointer;font-size:13px;box-shadow:var(--shadow);
+  transition:all 0.2s
+}
+.add-opt:hover{background:var(--accent);color:#fff;transform:translateX(-4px)}
+
+/* Quick Actions */
+.quick-actions{display:flex;gap:8px;margin-top:12px}
+.action-btn{
+  flex:1;padding:8px;border:1px solid var(--border);border-radius:6px;
+  background:var(--surface);color:var(--text);font-size:12px;
+  cursor:pointer;transition:all 0.2s
+}
+.action-btn:hover{background:#f6f8fa;border-color:var(--accent)}
+
+/* Overlays Config Items */
+.overlay-list{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.overlay-item{
+  background:#f6f8fa;border:1px solid var(--border);
+  border-radius:6px;padding:10px;display:flex;flex-direction:column;gap:8px
+}
+.overlay-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+.overlay-controls input[type="number"]{width:70px}
+.overlay-remove{
+  background:var(--red);border:none;color:#fff;
+  padding:4px 8px;border-radius:4px;cursor:pointer;
+  font-size:11px;transition:all 0.2s;margin-left:auto;
+}
+.overlay-remove:hover{background:#b91c1c}
+
+/* Preview Modal */
+.preview-modal{
+  position:fixed;inset:0;background:rgba(0,0,0,0.8);
+  display:none;align-items:center;justify-content:center;z-index:1000
+}
+.preview-modal.show{display:flex}
+.preview-content{
+  background:var(--surface);border-radius:12px;
+  width:95%;max-width:1000px;height:85vh;
+  display:flex;flex-direction:column;box-shadow:var(--shadow-lg)
+}
+.preview-header{
+  padding:16px 20px;border-bottom:1px solid var(--border);
+  display:flex;justify-content:space-between;align-items:center
+}
+.preview-header h2{font-size:18px;font-weight:600}
+.preview-body{
+  flex:1;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;
+  padding:20px;overflow:auto;position:relative;background:#000;
+}
+.preview-nav{
+  padding:16px 20px;border-top:1px solid var(--border);
+  display:flex;justify-content:center;gap:12px;background:#fafbfc;
+}
+
+/* Asset List */
+.asset-list-box {
+    margin-top:12px; font-size:11px; color:var(--text);
+}
+.asset-group { margin-bottom: 8px; }
+.asset-group-title { font-weight: 600; margin-bottom: 4px; font-size: 12px; }
+.asset-items { 
+    max-height: 120px; overflow-y: auto; background: #f6f8fa; 
+    border: 1px solid var(--border); border-radius: 6px; padding: 4px;
+}
+.asset-item-row {
+    padding: 4px 6px; border-bottom: 1px solid var(--border);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.asset-item-row:last-child { border-bottom: none; }
+
+/* Status */
+.status{
+  position:fixed;bottom:20px;left:50%;transform:translateX(-50%);
+  background:var(--text);color:#fff;padding:12px 20px;
+  border-radius:8px;display:none;z-index:1001;box-shadow:var(--shadow-lg)
+}
+.status.show{display:block}
+
+/* Loading Spinner */
+.loader{
+  position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);
+  z-index:2000;background:rgba(255,255,255,0.95);padding:30px;
+  border-radius:12px;box-shadow:var(--shadow-lg);text-align:center;
+}
+.loader-spinner{
+  border:4px solid #f3f3f3;border-top:4px solid var(--accent);
+  border-radius:50%;width:40px;height:40px;animation:spin 1s linear infinite;
+  margin:0 auto;
+}
+@keyframes spin{0%{transform:rotate(0deg)}100%{transform:rotate(360deg)}}
+.loader-text{margin-top:15px;font-size:14px;font-weight:600;color:var(--text)}
+
+/* Common overlays inside preview */
+.preview-choice{
+  background:var(--surface);border:2px solid var(--border);color:var(--text);
+  padding:10px 16px;border-radius:8px;cursor:pointer;
+  transition:all 0.2s;text-align:center;font-size:14px; margin-top:8px;
+}
+.preview-choice:hover{
+  background:#f6f8fa;border-color:var(--accent);
+  transform:translateY(-2px);box-shadow:var(--shadow)
+}
+.preview-choice.correct{border-color:var(--green);background:#f0fdf4}
+.preview-choice.incorrect{border-color:var(--red);background:#fef2f2}
+</style>
+</head>
+<body>
+
+<datalist id="colorPresets">
+  <option value="#ffffff">White</option>
+  <option value="#e1e4e8">Gray</option>
+  <option value="#000000">Black</option>
+  <option value="#d1242f">Red</option>
+  <option value="#0969da">Blue</option>
+  <option value="#1a7f37">Green</option>
+</datalist>
+
+<div class="app">
+  <div class="panel">
+    <div class="panel-header">
+      <h1>🎬 LærbarXR Builder</h1>
+      <input id="projectTitle" placeholder="Enter project title..." value="My 360° Scenario" onchange="App.saveState()">
+    </div>
+    
+    <div class="panel-tools">
+      <button class="btn secondary mini" onclick="App.undo()">↩ Undo</button>
+      <button class="btn secondary mini" onclick="App.preview()">▶ Preview</button>
+      <button class="btn secondary mini" onclick="App.save()">💾 Save</button>
+      <button class="btn secondary mini" onclick="App.load()">📁 Load</button>
+      <input type="file" id="loader" accept=".lxr,.zip" style="display:none" onchange="App.loadFile(event)">
+    </div>
+    
+    <div class="panel-content">
+      <div id="inspector" class="inspector"></div>
+      
+      <div id="defaultView">
+        <div class="field-group">
+          <h3>🚀 Quick Start</h3>
+          <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.5">
+            Build immersive 360° experiences. Each video can have questions with answer-based navigation and timed text overlays.
+          </p>
+          <button class="btn" style="width:100%" onclick="App.addNode('video')">
+            + Add Video Node
+          </button>
+        </div>
+        
+        <div class="field-group">
+          <h3>📦 Assets Library</h3>
+          <div class="quick-actions">
+            <input type="file" id="videoFiles" accept="video/mp4,video/webm" multiple style="display:none" onchange="App.addVideos(event)">
+            <input type="file" id="imageFiles" accept="image/*" multiple style="display:none" onchange="App.addImages(event)">
+            <button class="action-btn" onclick="document.getElementById('videoFiles').click()">📹 Add Videos</button>
+            <button class="action-btn" onclick="document.getElementById('imageFiles').click()">🖼 Add Images</button>
+          </div>
+          
+          <div class="asset-list-box">
+             <div class="asset-group">
+                <div class="asset-group-title">Videos (<span id="videoCount">0</span>)</div>
+                <div class="asset-items" id="videoList"><i>No videos uploaded yet</i></div>
+             </div>
+             <div class="asset-group">
+                <div class="asset-group-title">Images (<span id="imageCount">0</span>)</div>
+                <div class="asset-items" id="imageList"><i>No images uploaded yet</i></div>
+             </div>
+          </div>
+        </div>
+        
+        <div class="field-group">
+          <h3>📊 Project Stats</h3>
+          <div style="font-size:12px;color:var(--muted);line-height:1.8">
+            Nodes: <strong id="nodeCount">0</strong><br>
+            Connections: <strong id="connectionCount">0</strong>
+          </div>
+        </div>
+      </div>
+    </div>
+    
+    <div class="panel-footer">
+      <button class="btn success" style="width:100%" onclick="App.export()">
+        📦 Export WebXR Player Package (.zip)
+      </button>
+    </div>
+  </div>
+  
+  <div class="canvas-wrap">
+    <div id="canvas" class="canvas"></div>
+    
+    <div class="add-menu">
+      <div id="addOptions" class="add-options">
+        <div class="add-opt" onclick="App.addNode('video')">🎥 Video Node</div>
+        <div class="add-opt" onclick="App.addNode('end')">🏁 End Node</div>
+      </div>
+      <button class="add-btn" onclick="App.toggleAddMenu()">+</button>
+    </div>
+  </div>
+</div>
+
+<!-- Preview Modal -->
+<div class="preview-modal" id="previewModal">
+  <div class="preview-content">
+    <div class="preview-header">
+      <h2 id="previewTitle">Preview</h2>
+      <button class="btn secondary" onclick="App.closePreview()">Close</button>
+    </div>
+    <div class="preview-body" id="previewBody">
+      <!-- Dynamic preview content -->
+    </div>
+    <div class="preview-nav" id="previewNav">
+      <!-- Navigation buttons -->
+    </div>
+  </div>
+</div>
+
+<div class="status" id="status"></div>
+
+<!-- Loading Indicator -->
+<div class="loader" id="globalLoader" style="display:none">
+  <div class="loader-spinner"></div>
+  <div class="loader-text" id="loaderText">Processing...</div>
+</div>
+
+<script>
+const App = {
+  project: {
+    title: "My 360° Scenario",
+    startNode: null,
+    nodes: [],
+    connections: [],
+    assets: { videos: [], images: [] }
+  },
+  
+  history: [],
+  historyIndex: -1,
+  isUndoing: false,
+
+  selectedNode: null,
+  dragging: null,
+  dragOffset: {x:0, y:0},
+  previewState: {
+    currentNode: null,
+    history: [],
+    videoTime: 0,
+    overlayTimer: null,
+    videoTimeUpdater: null,
+    endedHandler: null
+  },
+  
+  init: function() {
+    var self = this;
+    document.getElementById('canvas').addEventListener('click', function(e) {
+      if(e.target.id === 'canvas') self.deselect();
+    });
+    
+    document.getElementById('projectTitle').addEventListener('input', function(e) {
+      self.project.title = e.target.value;
+    });
+    
+    document.addEventListener('keydown', function(e) {
+      if(e.key === 'Delete' && self.selectedNode && e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA') {
+        self.deleteNode();
+      }
+    });
+    
+    // Check if we have an autosave draft
+    var draft = localStorage.getItem('lxr_autosave');
+    if (draft) {
+        try {
+            var parsed = JSON.parse(draft);
+            if (parsed.nodes && parsed.nodes.length > 0) {
+                this.project = parsed;
+                document.getElementById('projectTitle').value = this.project.title;
+                // Files/Blobs can't be stored in localStorage, so assets list won't have the real files, 
+                // but nodes and structure are recovered!
+            }
+        } catch(e) {}
+    } else {
+        // Start with a video node if new
+        this.addNode('video', 100, 150, true);
+    }
+
+    this.renderCanvas();
+    this.updateStats();
+    this.updateAssetLists();
+    this.saveState();
+  },
+
+  // ---- UNDO & AUTOSAVE SYSTEM ----
+  saveState: function() {
+      if (this.isUndoing) return;
+      
+      // Cut off future history if we modified something after an Undo
+      if (this.historyIndex < this.history.length - 1) {
+          this.history = this.history.slice(0, this.historyIndex + 1);
+      }
+
+      // Deep clone project structurally, ignore real file binary blobs to prevent memory leak
+      var clone = JSON.parse(JSON.stringify(this.project, (key, value) => {
+          if (key === 'fileObj') return undefined; 
+          return value;
+      }));
+
+      // Re-attach File references manually for memory runtime
+      clone.assets.videos.forEach(v => {
+          let orig = this.project.assets.videos.find(o => o.id === v.id);
+          if (orig) v.fileObj = orig.fileObj;
+      });
+      clone.assets.images.forEach(img => {
+          let orig = this.project.assets.images.find(o => o.id === img.id);
+          if (orig) img.fileObj = orig.fileObj;
+      });
+
+      this.history.push(clone);
+      this.historyIndex++;
+
+      // Autosave lightweight structure to localStorage (no binary)
+      localStorage.setItem('lxr_autosave', JSON.stringify(clone));
+  },
+
+  undo: function() {
+      if (this.historyIndex > 0) {
+          this.isUndoing = true;
+          this.historyIndex--;
+          var restoredState = this.history[this.historyIndex];
+          
+          this.project = JSON.parse(JSON.stringify(restoredState));
+          document.getElementById('projectTitle').value = this.project.title;
+          
+          // Re-attach blobs
+          this.project.assets.videos.forEach(v => {
+              let orig = restoredState.assets.videos.find(o => o.id === v.id);
+              if (orig) v.fileObj = orig.fileObj;
+          });
+          this.project.assets.images.forEach(img => {
+              let orig = restoredState.assets.images.find(o => o.id === img.id);
+              if (orig) img.fileObj = orig.fileObj;
+          });
+
+          this.renderCanvas();
+          this.updateStats();
+          this.updateAssetLists();
+
+          if(this.selectedNode) {
+              var stillExists = this.project.nodes.find(n => n.id === this.selectedNode.id);
+              if(stillExists) {
+                  this.selectedNode = stillExists;
+                  this.showInspector(stillExists);
+              } else {
+                  this.deselect();
+              }
+          }
+          this.isUndoing = false;
+          this.showStatus('Undo successful');
+      } else {
+          this.showStatus('Nothing to undo');
+      }
+  },
+  
+  // ---- NODE MANAGEMENT ----
+  addNode: function(type, x, y, skipSave) {
+    x = x || 100 + Math.random() * 400;
+    y = y || 100 + Math.random() * 300;
+    
+    var node = {
+      id: 'node_' + Date.now() + Math.random().toString(36).substr(2,4),
+      type: type,
+      x: x,
+      y: y,
+      title: type === 'video' ? 'Video Scene' : 'End Scene',
+      video: null,
+      imageOverlays: [],
+      textOverlays: [],
+      question: '',
+      questionTime: 0,
+      questionX: 50,
+      questionY: 50,
+      questionScale: 1.0,
+      choices: [],
+      duration: 10,
+      defaultNext: null,
+      outcome: type === 'end' ? 'complete' : null
+    };
+    
+    this.project.nodes.push(node);
+    if(!this.project.startNode) this.project.startNode = node.id;
+    
+    this.createNodeElement(node);
+    this.updateConnections();
+    this.updateStats();
+
+    if(!skipSave) this.saveState();
+    return node;
+  },
+  
+  renderCanvas: function() {
+      document.getElementById('canvas').innerHTML = '';
+      var self = this;
+      this.project.nodes.forEach(n => self.createNodeElement(n));
+      this.updateConnections();
+  },
+
+  createNodeElement: function(node) {
+    var old = document.getElementById(node.id);
+    if(old) old.remove();
+
+    var el = document.createElement('div');
+    el.className = 'node';
+    if(this.project.startNode === node.id) el.className += ' start';
+    if(this.selectedNode && this.selectedNode.id === node.id) el.className += ' selected';
+    
+    el.id = node.id;
+    el.style.left = node.x + 'px';
+    el.style.top = node.y + 'px';
+    
+    var thumb = '';
+    if(node.video) {
+      var asset = this.project.assets.videos.find(function(v) { return v.id === node.video; });
+      if(asset && asset.thumb) {
+        thumb = '<div class="node-thumb" style="background-image:url(\'' + asset.thumb + '\')"></div>';
+      }
+    }
+    
+    var icons = [];
+    if(node.video) icons.push('🎬');
+    if(node.imageOverlays && node.imageOverlays.length) icons.push('🖼');
+    if(node.textOverlays && node.textOverlays.length) icons.push('📝');
+    if(node.question || (node.choices && node.choices.length)) icons.push('❓');
+    
+    var iconsHtml = icons.length ? '<div class="node-icons">' + icons.join(' ') + '</div>' : '';
+    var badge = this.project.startNode === node.id ? '<div class="node-badge">START</div>' : '';
+    
+    el.innerHTML = thumb +
+      '<div class="node-content">' +
+        '<div class="node-title">' + node.title + '</div>' +
+        '<div class="node-type">' + node.type.toUpperCase() + '</div>' +
+        iconsHtml +
+      '</div>' +
+      badge;
+    
+    var self = this;
+    el.addEventListener('mousedown', function(e) { self.startDrag(e, node); });
+    el.addEventListener('click', function(e) {
+      e.stopPropagation();
+      self.selectNode(node);
+    });
+    
+    document.getElementById('canvas').appendChild(el);
+  },
+  
+  selectNode: function(node) {
+    var nodes = document.querySelectorAll('.node');
+    for(var i = 0; i < nodes.length; i++) {
+      nodes[i].classList.remove('selected');
+    }
+    document.getElementById(node.id).classList.add('selected');
+    this.selectedNode = node;
+    this.showInspector(node);
+  },
+  
+  deselect: function() {
+    var nodes = document.querySelectorAll('.node');
+    for(var i = 0; i < nodes.length; i++) {
+      nodes[i].classList.remove('selected');
+    }
+    this.selectedNode = null;
+    document.getElementById('inspector').classList.remove('active');
+    document.getElementById('defaultView').style.display = 'block';
+  },
+  
+  // ---- INSPECTOR & EDITING ----
+  showInspector: function(node) {
+    var inspector = document.getElementById('inspector');
+    document.getElementById('defaultView').style.display = 'none';
+    
+    var html = '<div class="field-group">';
+    html += '<h3>📝 ' + node.type.charAt(0).toUpperCase() + node.type.slice(1) + ' Properties</h3>';
+    html += '<label>Title</label>';
+    html += '<input value="' + node.title + '" onchange="App.updateNode(\'title\', this.value)">';
+    
+    if(node.type !== 'end') {
+      html += '<label style="margin-top:8px;">Duration (seconds)</label>';
+      html += '<input type="number" value="' + node.duration + '" onchange="App.updateNode(\'duration\', this.value)">';
+    }
+    html += '</div>';
+    
+    if(node.type !== 'end') {
+      // Background Video
+      html += '<div class="field-group">';
+      if(this.project.assets.videos.length === 0) {
+          html += '<h3 style="cursor:pointer; color:var(--accent); text-decoration:underline;" onclick="App.deselect()" title="Go to Assets Library">🎬 360° Video (Upload in Assets)</h3>';
+      } else {
+          html += '<h3>🎬 360° Video</h3>';
+      }
+      html += '<select onchange="App.updateNode(\'video\', this.value)">';
+      html += '<option value="">No video</option>';
+      for(var i = 0; i < this.project.assets.videos.length; i++) {
+        var v = this.project.assets.videos[i];
+        html += '<option value="' + v.id + '"' + (node.video === v.id ? ' selected' : '') + '>' + v.name + '</option>';
+      }
+      html += '</select>';
+      html += '</div>';
+      
+      // Image Overlays
+      html += '<div class="field-group">';
+      if(this.project.assets.images.length === 0) {
+          html += '<h3 style="cursor:pointer; color:var(--accent); text-decoration:underline;" onclick="App.deselect()" title="Go to Assets Library">🖼 Image Overlays (Upload in Assets)</h3>';
+      } else {
+          html += '<h3>🖼 Image Overlays</h3>';
+      }
+      html += '<div class="overlay-list">';
+      if(node.imageOverlays) {
+        for(var imgIdx = 0; imgIdx < node.imageOverlays.length; imgIdx++) {
+          var io = node.imageOverlays[imgIdx];
+          html += '<div class="overlay-item">';
+          html += '<div class="overlay-controls">';
+          html += '<select onchange="App.updateOverlay(\'image\', ' + imgIdx + ', \'imageId\', this.value)" style="flex:1;">';
+          html += '<option value="">Select Image...</option>';
+          this.project.assets.images.forEach(a => {
+            html += '<option value="' + a.id + '"' + (io.imageId === a.id ? ' selected' : '') + '>' + a.name + '</option>';
+          });
+          html += '</select>';
+          html += '<button class="overlay-remove" onclick="App.removeOverlay(\'image\', ' + imgIdx + ')">×</button>';
+          html += '</div>';
+
+          html += '<div class="overlay-controls" style="margin-top:4px;">';
+          html += '<label style="margin:0">Start (sec): <input type="number" step="0.5" value="'+(io.time !== undefined ? io.time : 0)+'" onchange="App.updateOverlay(\'image\','+imgIdx+',\'time\',this.value)"></label>';
+          html += '<label style="margin:0">Dur (sec): <input type="number" step="0.5" value="'+(io.duration !== undefined ? io.duration : 5)+'" onchange="App.updateOverlay(\'image\','+imgIdx+',\'duration\',this.value)"></label>';
+          html += '</div>';
+
+          html += '<div class="slider-row">';
+          html += '<label><div style="display:flex;justify-content:space-between"><span>Pos X</span><span>'+(io.x !== undefined ? io.x : 50)+'</span></div><input type="range" min="0" max="100" value="'+(io.x !== undefined ? io.x : 50)+'" oninput="this.previousElementSibling.children[1].textContent=this.value" onchange="App.updateOverlay(\'image\','+imgIdx+',\'x\',this.value)"></label>';
+          html += '<label><div style="display:flex;justify-content:space-between"><span>Pos Y</span><span>'+(io.y !== undefined ? io.y : 50)+'</span></div><input type="range" min="0" max="100" value="'+(io.y !== undefined ? io.y : 50)+'" oninput="this.previousElementSibling.children[1].textContent=this.value" onchange="App.updateOverlay(\'image\','+imgIdx+',\'y\',this.value)"></label>';
+          html += '<label><div style="display:flex;justify-content:space-between"><span>Size</span><span>'+(io.scale !== undefined ? io.scale : 1)+'</span></div><input type="range" min="0.1" max="3" step="0.1" value="'+(io.scale !== undefined ? io.scale : 1)+'" oninput="this.previousElementSibling.children[1].textContent=this.value" onchange="App.updateOverlay(\'image\','+imgIdx+',\'scale\',this.value)"></label>';
+          html += '</div>';
+          html += '</div>';
+        }
+      }
+      html += '</div>';
+      html += '<button class="btn secondary mini" style="width:100%; margin-top:8px;" onclick="App.addOverlay(\'image\')">+ Add Image Overlay</button>';
+      html += '</div>';
+
+      // Text Overlays
+      html += '<div class="field-group">';
+      html += '<h3>📱 Text Overlays</h3>';
+      html += '<div class="overlay-list">';
+      if(node.textOverlays) {
+        for(var t = 0; t < node.textOverlays.length; t++) {
+          var overlay = node.textOverlays[t];
+          html += '<div class="overlay-item">';
+          html += '<textarea rows="2" placeholder="Text content..." onchange="App.updateOverlay(\'text\', ' + t + ', \'text\', this.value)">' + (overlay.text || '') + '</textarea>';
+          
+          html += '<div class="overlay-controls" style="margin-top:4px; flex-wrap:wrap;">';
+          html += '<label style="margin:0">Start (sec): <input type="number" step="0.5" value="'+(overlay.time !== undefined ? overlay.time : 0)+'" onchange="App.updateOverlay(\'text\', '+t+', \'time\', this.value)"></label>';
+          html += '<label style="margin:0">Dur (sec): <input type="number" step="0.5" value="'+(overlay.duration !== undefined ? overlay.duration : 3)+'" onchange="App.updateOverlay(\'text\', '+t+', \'duration\', this.value)"></label>';
+          html += '<label style="margin:0; display:flex; align-items:center; gap:4px;" title="Background Color">BG: <input type="color" list="colorPresets" value="'+(overlay.color||'#ffffff')+'" onchange="App.updateOverlay(\'text\', '+t+', \'color\', this.value)"><span style="font-family:monospace;font-size:10px;background:#eee;padding:2px 4px;border-radius:4px;border:1px solid #ddd;">'+(overlay.color||'#ffffff')+'</span></label>';
+          html += '<label style="margin:0; display:flex; align-items:center; gap:4px;" title="Text Color">Txt: <input type="color" list="colorPresets" value="'+(overlay.textColor||'#000000')+'" onchange="App.updateOverlay(\'text\', '+t+', \'textColor\', this.value)"><span style="font-family:monospace;font-size:10px;background:#eee;padding:2px 4px;border-radius:4px;border:1px solid #ddd;">'+(overlay.textColor||'#000000')+'</span></label>';
+          html += '<button class="overlay-remove" onclick="App.removeOverlay(\'text\', ' + t + ')">×</button>';
+          html += '</div>';
+
+          html += '<div class="slider-row">';
+          html += '<label><div style="display:flex;justify-content:space-between"><span>Pos X</span><span>'+(overlay.x !== undefined ? overlay.x : 50)+'</span></div><input type="range" min="0" max="100" value="'+(overlay.x !== undefined ? overlay.x : 50)+'" oninput="this.previousElementSibling.children[1].textContent=this.value" onchange="App.updateOverlay(\'text\','+t+',\'x\',this.value)"></label>';
+          html += '<label><div style="display:flex;justify-content:space-between"><span>Pos Y</span><span>'+(overlay.y !== undefined ? overlay.y : 50)+'</span></div><input type="range" min="0" max="100" value="'+(overlay.y !== undefined ? overlay.y : 50)+'" oninput="this.previousElementSibling.children[1].textContent=this.value" onchange="App.updateOverlay(\'text\','+t+',\'y\',this.value)"></label>';
+          html += '<label><div style="display:flex;justify-content:space-between"><span>Size</span><span>'+(overlay.scale !== undefined ? overlay.scale : 1)+'</span></div><input type="range" min="0.5" max="3" step="0.1" value="'+(overlay.scale !== undefined ? overlay.scale : 1)+'" oninput="this.previousElementSibling.children[1].textContent=this.value" onchange="App.updateOverlay(\'text\','+t+',\'scale\',this.value)"></label>';
+          html += '</div>';
+
+          html += '</div>';
+        }
+      }
+      html += '</div>';
+      html += '<button class="btn secondary mini" style="width:100%; margin-top:8px;" onclick="App.addOverlay(\'text\')">+ Add Text Overlay</button>';
+      html += '</div>';
+      
+      // Question Section
+      html += '<div class="field-group">';
+      html += '<h3>❓ Question & Navigation</h3>';
+      html += '<label>Question (optional)</label>';
+      html += '<textarea rows="2" placeholder="Ask a question..." onchange="App.updateNode(\'question\', this.value)">' + (node.question || '') + '</textarea>';
+      
+      if(node.question) {
+        html += '<div class="overlay-controls" style="margin-top:8px;">';
+        html += '<label style="margin:0">Show Time (sec): <input type="number" step="0.5" value="'+(node.questionTime !== undefined ? node.questionTime : 0)+'" onchange="App.updateNode(\'questionTime\', this.value)"></label>';
+        html += '</div>';
+
+        html += '<div class="slider-row">';
+        html += '<label><div style="display:flex;justify-content:space-between"><span>Pos X</span><span>'+(node.questionX !== undefined ? node.questionX : 50)+'</span></div><input type="range" min="0" max="100" value="'+(node.questionX !== undefined ? node.questionX : 50)+'" oninput="this.previousElementSibling.children[1].textContent=this.value" onchange="App.updateNode(\'questionX\', this.value)"></label>';
+        html += '<label><div style="display:flex;justify-content:space-between"><span>Pos Y</span><span>'+(node.questionY !== undefined ? node.questionY : 50)+'</span></div><input type="range" min="0" max="100" value="'+(node.questionY !== undefined ? node.questionY : 50)+'" oninput="this.previousElementSibling.children[1].textContent=this.value" onchange="App.updateNode(\'questionY\', this.value)"></label>';
+        html += '<label><div style="display:flex;justify-content:space-between"><span>Size</span><span>'+(node.questionScale !== undefined ? node.questionScale : 1)+'</span></div><input type="range" min="0.5" max="3" step="0.1" value="'+(node.questionScale !== undefined ? node.questionScale : 1)+'" oninput="this.previousElementSibling.children[1].textContent=this.value" onchange="App.updateNode(\'questionScale\', this.value)"></label>';
+        html += '</div>';
+
+        html += '<label style="margin-top:12px">Answer Choices</label>';
+        html += '<div class="overlay-list">';
+        
+        for(var k = 0; k < node.choices.length; k++) {
+          var c = node.choices[k];
+          html += '<div class="overlay-item" style="flex-direction:row; align-items:center;">';
+          html += '<input type="checkbox" title="Correct answer"' + (c.correct ? ' checked' : '') + ' onchange="App.updateChoice(' + k + ', \'correct\', this.checked)" style="width:auto;">';
+          html += '<input type="text" value="' + c.label + '" placeholder="Answer..." onchange="App.updateChoice(' + k + ', \'label\', this.value)" style="flex:1;">';
+          html += '<select title="Navigate to" onchange="App.updateChoice(' + k + ', \'target\', this.value)" style="width:110px;">';
+          html += '<option value="">→ Default</option>';
+          for(var m = 0; m < this.project.nodes.length; m++) {
+            var n = this.project.nodes[m];
+            if(n.id !== node.id) {
+              html += '<option value="' + n.id + '"' + (c.target === n.id ? ' selected' : '') + '>' + n.title + '</option>';
+            }
+          }
+          html += '</select>';
+          html += '<button class="overlay-remove" style="margin-left:0;" onclick="App.removeChoice(' + k + ')">×</button>';
+          html += '</div>';
+        }
+        
+        html += '</div>';
+        html += '<button class="btn secondary mini" style="width:100%; margin-top:8px;" onclick="App.addChoice()">+ Add Choice</button>';
+      }
+      
+      html += '<label style="margin-top:12px">Default Next Node (if no question / no selection)</label>';
+      html += '<select onchange="App.updateNode(\'defaultNext\', this.value)">';
+      html += '<option value="">None (End Scenario)</option>';
+      for(var q = 0; q < this.project.nodes.length; q++) {
+        var nav = this.project.nodes[q];
+        if(nav.id !== node.id) {
+          html += '<option value="' + nav.id + '"' + (node.defaultNext === nav.id ? ' selected' : '') + '>' + nav.title + '</option>';
+        }
+      }
+      html += '</select>';
+      html += '</div>';
+    }
+    
+    html += '<div class="field-group">';
+    html += '<h3>⚡ Actions</h3>';
+    html += '<div class="quick-actions">';
+    html += '<button class="action-btn" onclick="App.duplicateNode()">📋 Duplicate</button>';
+    html += '<button class="action-btn" onclick="App.deleteNode()" style="color:var(--red)">🗑 Delete</button>';
+    if(this.project.startNode !== node.id) {
+      html += '<button class="action-btn" onclick="App.setStart()">🚀 Set Start</button>';
+    }
+    html += '</div>';
+    html += '</div>';
+    
+    inspector.innerHTML = html;
+    inspector.classList.add('active');
+  },
+  
+  updateNode: function(prop, value) {
+    if(!this.selectedNode) return;
+    
+    if(['duration', 'questionTime', 'questionX', 'questionY', 'questionScale'].includes(prop)) {
+        value = parseFloat(value) || 0;
+    }
+
+    this.selectedNode[prop] = value;
+    
+    if(prop === 'question') {
+      if(value && (!this.selectedNode.choices || this.selectedNode.choices.length===0)) {
+        this.selectedNode.choices = [
+          { id: 'c' + Date.now() + '1', label: 'Option A', correct: true, target: null },
+          { id: 'c' + Date.now() + '2', label: 'Option B', correct: false, target: null }
+        ];
+      }
+      this.showInspector(this.selectedNode);
+    }
+    
+    this.createNodeElement(this.selectedNode);
+    this.updateConnections();
+    this.saveState();
+  },
+
+  addOverlay: function(type) {
+    if(!this.selectedNode) return;
+    if(type === 'image') {
+        if(!this.selectedNode.imageOverlays) this.selectedNode.imageOverlays = [];
+        this.selectedNode.imageOverlays.push({ imageId: '', time: 0, duration: 5, x: 50, y: 50, scale: 1.0 });
+    } else {
+        if(!this.selectedNode.textOverlays) this.selectedNode.textOverlays = [];
+        this.selectedNode.textOverlays.push({ time: 0, duration: 3, text: '', color: '#ffffff', textColor: '#000000', x: 50, y: 50, scale: 1.0 });
+    }
+    this.showInspector(this.selectedNode);
+    this.createNodeElement(this.selectedNode);
+    this.saveState();
+  },
+
+  updateOverlay: function(type, idx, prop, value) {
+    if(!this.selectedNode) return;
+    var list = type === 'image' ? this.selectedNode.imageOverlays : this.selectedNode.textOverlays;
+    if(!list || !list[idx]) return;
+
+    if(['time', 'duration', 'x', 'y', 'scale'].includes(prop)) {
+        value = parseFloat(value) || 0;
+    }
+    list[idx][prop] = value;
+    
+    if(prop === 'color' || prop === 'textColor' || prop === 'imageId') {
+        this.showInspector(this.selectedNode); // Refresh colors/selects
+    }
+    this.createNodeElement(this.selectedNode);
+    this.saveState();
+  },
+
+  removeOverlay: function(type, idx) {
+    if(!this.selectedNode) return;
+    var list = type === 'image' ? this.selectedNode.imageOverlays : this.selectedNode.textOverlays;
+    if(list) list.splice(idx, 1);
+    this.showInspector(this.selectedNode);
+    this.createNodeElement(this.selectedNode);
+    this.saveState();
+  },
+
+  updateChoice: function(idx, prop, value) {
+    if(!this.selectedNode || !this.selectedNode.choices[idx]) return;
+    this.selectedNode.choices[idx][prop] = value;
+    this.updateConnections();
+    this.saveState();
+  },
+  
+  addChoice: function() {
+    if(!this.selectedNode) return;
+    if(!this.selectedNode.choices) this.selectedNode.choices = [];
+    this.selectedNode.choices.push({ id: 'c' + Date.now(), label: 'New Option', correct: false, target: null });
+    this.showInspector(this.selectedNode);
+    this.saveState();
+  },
+  
+  removeChoice: function(idx) {
+    if(!this.selectedNode || !this.selectedNode.choices) return;
+    this.selectedNode.choices.splice(idx, 1);
+    this.showInspector(this.selectedNode);
+    this.saveState();
+  },
+  
+  deleteNode: function() {
+    if(!this.selectedNode) return;
+    var id = this.selectedNode.id;
+    
+    this.project.nodes = this.project.nodes.filter(function(n) { return n.id !== id; });
+    this.project.nodes.forEach(function(n) {
+      if(n.defaultNext === id) n.defaultNext = null;
+      if(n.choices) {
+        n.choices.forEach(function(c) {
+          if(c.target === id) c.target = null;
+        });
+      }
+    });
+    
+    var el = document.getElementById(id);
+    if(el) el.remove();
+    
+    if(this.project.startNode === id) {
+      this.project.startNode = this.project.nodes[0] ? this.project.nodes[0].id : null;
+    }
+    
+    this.deselect();
+    this.updateConnections();
+    this.updateStats();
+    this.saveState();
+  },
+  
+  setStart: function() {
+    if(!this.selectedNode) return;
+    this.project.startNode = this.selectedNode.id;
+    var nodes = document.querySelectorAll('.node');
+    for(var i = 0; i < nodes.length; i++) {
+      nodes[i].classList.remove('start');
+    }
+    document.getElementById(this.selectedNode.id).classList.add('start');
+    this.showInspector(this.selectedNode);
+    this.saveState();
+  },
+  
+  duplicateNode: function() {
+    if(!this.selectedNode) return;
+    var copy = JSON.parse(JSON.stringify(this.selectedNode));
+    copy.id = 'node_' + Date.now() + Math.random().toString(36).substr(2,4);
+    copy.x += 60;
+    copy.y += 60;
+    copy.title += ' (Copy)';
+    if(copy.choices) {
+      copy.choices.forEach(function(c) {
+        c.id = 'c' + Date.now() + Math.random().toString(36).substr(2,4);
+      });
+    }
+    this.project.nodes.push(copy);
+    this.createNodeElement(copy);
+    this.updateConnections();
+    this.updateStats();
+    this.saveState();
+  },
+  
+  // ---- CANVAS & DRAG ----
+  startDrag: function(e, node) {
+    e.preventDefault();
+    this.dragging = node;
+    var rect = e.target.closest('.node').getBoundingClientRect();
+    this.dragOffset = {
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top
+    };
+    
+    var self = this;
+    var moveHandler = function(e) { self.onDrag(e); };
+    var upHandler = function() {
+      self.dragging = null;
+      document.removeEventListener('mousemove', moveHandler);
+      document.removeEventListener('mouseup', upHandler);
+      self.saveState();
+    };
+    
+    document.addEventListener('mousemove', moveHandler);
+    document.addEventListener('mouseup', upHandler);
+  },
+  
+  onDrag: function(e) {
+    if(!this.dragging) return;
+    var canvas = document.getElementById('canvas').getBoundingClientRect();
+    this.dragging.x = e.clientX - canvas.left - this.dragOffset.x;
+    this.dragging.y = e.clientY - canvas.top - this.dragOffset.y;
+    
+    var el = document.getElementById(this.dragging.id);
+    if(el) {
+        el.style.left = this.dragging.x + 'px';
+        el.style.top = this.dragging.y + 'px';
+    }
+    
+    this.updateConnections();
+  },
+  
+  updateConnections: function() {
+    var oldConns = document.querySelectorAll('.connection');
+    for(var i = 0; i < oldConns.length; i++) {
+      oldConns[i].remove();
+    }
+    
+    var self = this;
+    var connectionCount = 0;
+    
+    this.project.nodes.forEach(function(node) {
+      if(node.defaultNext) {
+        self.drawConnection(node.id, node.defaultNext, 'default');
+        connectionCount++;
+      }
+      if(node.choices) {
+        node.choices.forEach(function(choice) {
+          if(choice.target) {
+            self.drawConnection(node.id, choice.target, choice.correct ? 'correct' : 'incorrect');
+            connectionCount++;
+          }
+        });
+      }
+    });
+    
+    document.getElementById('connectionCount').textContent = connectionCount;
+  },
+  
+  drawConnection: function(fromId, toId, type) {
+    var from = document.getElementById(fromId);
+    var to = document.getElementById(toId);
+    if(!from || !to) return;
+    
+    var canvas = document.getElementById('canvas');
+    var rect = canvas.getBoundingClientRect();
+    var fromRect = from.getBoundingClientRect();
+    var toRect = to.getBoundingClientRect();
+    
+    var x1 = fromRect.left - rect.left + fromRect.width/2;
+    var y1 = fromRect.top - rect.top + fromRect.height/2;
+    var x2 = toRect.left - rect.left + toRect.width/2;
+    var y2 = toRect.top - rect.top + toRect.height/2;
+    
+    var container = document.createElement('div');
+    container.className = 'connection ' + type;
+    
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    
+    var dx = x2 - x1;
+    var dy = y2 - y1;
+    var c1x = x1 + dx * 0.3;
+    var c1y = y1;
+    var c2x = x2 - dx * 0.3;
+    var c2y = y2;
+    
+    var d = 'M ' + x1 + ' ' + y1 + ' C ' + c1x + ' ' + c1y + ', ' + c2x + ' ' + c2y + ', ' + x2 + ' ' + y2;
+    path.setAttribute('d', d);
+    
+    svg.appendChild(path);
+    container.appendChild(svg);
+    canvas.appendChild(container);
+  },
+  
+  // ---- ASSETS ----
+  addVideos: function(e) {
+    var self = this;
+    var files = Array.from(e.target.files);
+    if(files.length === 0) return;
+    
+    this.showStatus('Processing videos...');
+    
+    files.forEach(function(file) {
+      // Use Blob URL instead of base64 to save memory & fix crash!
+      var url = URL.createObjectURL(file);
+      self.generateThumb(url).then(function(thumb) {
+        self.project.assets.videos.push({
+          id: 'v' + Date.now() + Math.random().toString(36).substr(2,4),
+          name: file.name,
+          fileObj: file, // Keep the real file!
+          url: url,
+          thumb: thumb
+        });
+        self.updateAssetLists();
+        self.saveState();
+      });
+    });
+    this.showStatus('Added ' + files.length + ' video(s)');
+    e.target.value = '';
+  },
+  
+  addImages: function(e) {
+    var files = Array.from(e.target.files);
+    var self = this;
+    if(files.length === 0) return;
+
+    files.forEach(function(file) {
+      var url = URL.createObjectURL(file);
+      self.project.assets.images.push({
+        id: 'i' + Date.now() + Math.random().toString(36).substr(2,4),
+        name: file.name,
+        fileObj: file,
+        url: url
+      });
+      self.updateAssetLists();
+      self.saveState();
+    });
+    
+    this.showStatus('Added ' + files.length + ' image(s)');
+    e.target.value = '';
+  },
+  
+  generateThumb: function(videoUrl) {
+    return new Promise(function(resolve) {
+      var video = document.createElement('video');
+      video.src = videoUrl;
+      video.currentTime = 1;
+      video.addEventListener('loadeddata', function() {
+        var canvas = document.createElement('canvas');
+        canvas.width = 320;
+        canvas.height = 180;
+        var ctx = canvas.getContext('2d');
+        ctx.drawImage(video, 0, 0, 320, 180);
+        resolve(canvas.toDataURL('image/jpeg', 0.5));
+      });
+      video.addEventListener('error', function() { resolve(null); });
+    });
+  },
+  
+  updateAssetLists: function() {
+    document.getElementById('videoCount').textContent = this.project.assets.videos.length;
+    document.getElementById('imageCount').textContent = this.project.assets.images.length;
+
+    var vList = document.getElementById('videoList');
+    if(this.project.assets.videos.length > 0) {
+        vList.innerHTML = this.project.assets.videos.map(v => `<div class="asset-item-row" title="${v.name}">🎬 ${v.name}</div>`).join('');
+    } else {
+        vList.innerHTML = '<i>No videos uploaded yet</i>';
+    }
+
+    var iList = document.getElementById('imageList');
+    if(this.project.assets.images.length > 0) {
+        iList.innerHTML = this.project.assets.images.map(i => `<div class="asset-item-row" title="${i.name}">🖼 ${i.name}</div>`).join('');
+    } else {
+        iList.innerHTML = '<i>No images uploaded yet</i>';
+    }
+  },
+  
+  updateStats: function() {
+    document.getElementById('nodeCount').textContent = this.project.nodes.length;
+  },
+  
+  toggleAddMenu: function() {
+    document.getElementById('addOptions').classList.toggle('show');
+  },
+  
+  showStatus: function(msg) {
+    var status = document.getElementById('status');
+    status.textContent = msg;
+    status.classList.add('show');
+    setTimeout(function() { status.classList.remove('show'); }, 3000);
+  },
+  
+  showLoader: function(show, text) {
+    var loader = document.getElementById('globalLoader');
+    loader.style.display = show ? 'block' : 'none';
+    if(text) document.getElementById('loaderText').textContent = text;
+  },
+  
+  // ---- PREVIEW SYSTEM ----
+  preview: function() {
+    var startNode = this.project.nodes.find(n => n.id === this.project.startNode);
+    if(!startNode) {
+      this.showStatus('Please set a start node first');
+      return;
+    }
+    
+    this.previewState = {
+      currentNode: startNode,
+      history: [],
+      videoTime: 0,
+      overlayTimer: null,
+      videoTimeUpdater: null,
+      endedHandler: null
+    };
+    
+    document.getElementById('previewModal').classList.add('show');
+    document.getElementById('previewTitle').textContent = 'Preview: ' + this.project.title;
+    this.renderPreviewNode(startNode);
+  },
+  
+  renderPreviewNode: function(node) {
+    var body = document.getElementById('previewBody');
+    var nav = document.getElementById('previewNav');
+    var self = this;
+    
+    this.cleanupPreviewTimers();
+    
+    var html = '<div style="position:relative; display:inline-block; max-width:100%; max-height:100%;">';
+    
+    var hasVideo = false;
+    if(node.video) {
+      var videoAsset = this.project.assets.videos.find(v => v.id === node.video);
+      if(videoAsset) {
+        hasVideo = true;
+        html += `<video class="preview-video" style="width:100%; max-width:800px; max-height:60vh; background:#000; border-radius:8px; display:block;" autoplay id="previewVideo">`;
+        html += `<source src="${videoAsset.url}" type="video/mp4"></video>`;
+      }
+    }
+    
+    if(!hasVideo) {
+       html += `<div style="width:800px; height:450px; max-width:100%; max-height:60vh; background:#222; border-radius:8px; display:flex; align-items:center; justify-content:center; color:#666;">No Video Attached</div>`;
+    }
+
+    // Absolute layer for all overlays
+    html += '<div id="previewOverlaysLayer" style="position:absolute; top:0; left:0; width:100%; height:100%; pointer-events:none; overflow:hidden; border-radius:8px;"></div>';
+    html += '</div>';
+    
+    body.innerHTML = html;
+    
+    var layer = document.getElementById('previewOverlaysLayer');
+    var videoEl = document.getElementById('previewVideo');
+        
+    var updateOverlays = function(currentTime) {
+        var layerHtml = '';
+
+        // Images
+        (node.imageOverlays || []).forEach(io => {
+            if (currentTime >= io.time && currentTime < (io.time + (io.duration || 5))) {
+                var imgA = self.project.assets.images.find(a => a.id === io.imageId);
+                if (imgA) {
+                    layerHtml += `<img src="${imgA.url}" style="position:absolute; left:${io.x||50}%; top:${io.y||50}%; transform:translate(-50%, -50%) scale(${io.scale||1}); pointer-events:auto; max-width:50%; object-fit:contain; border-radius:8px; box-shadow:0 10px 30px rgba(0,0,0,0.5);">`;
+                }
+            }
+        });
+
+        // Texts
+        (node.textOverlays || []).forEach(to => {
+            if (currentTime >= to.time && currentTime < (to.time + (to.duration || 3))) {
+                layerHtml += `<div style="position:absolute; left:${to.x||50}%; top:${to.y||50}%; transform:translate(-50%, -50%) scale(${to.scale||1}); background-color:${to.color||'#ffffff'}; color:${to.textColor||'#000000'}; padding:12px 20px; border-radius:8px; pointer-events:auto; text-align:center; box-shadow:0 10px 30px rgba(0,0,0,0.5); font-size:16px; font-weight:500; max-width:80%; word-wrap:break-word;">${to.text}</div>`;
+            }
+        });
+
+        // Question
+        if (node.question && currentTime >= (node.questionTime || 0)) {
+            var qHtml = `<div style="position:absolute; left:${node.questionX||50}%; top:${node.questionY||50}%; transform:translate(-50%, -50%) scale(${node.questionScale||1}); background:var(--surface); padding:20px; border-radius:12px; pointer-events:auto; text-align:center; box-shadow:0 10px 30px rgba(0,0,0,0.5); min-width:250px;">`;
+            qHtml += `<div style="font-size:16px; font-weight:600; margin-bottom:12px; color:var(--text);">${node.question}</div>`;
+            qHtml += `<div style="display:flex; flex-direction:column; gap:8px;">`;
+            node.choices.forEach((c, idx) => {
+                qHtml += `<div class="preview-choice" data-choice-idx="${idx}">${c.label}</div>`;
+            });
+            qHtml += `</div></div>`;
+            layerHtml += qHtml;
+        }
+
+        layer.innerHTML = layerHtml;
+    };
+
+    // Event delegation for choices inside the absolute layer
+    layer.onclick = function(e) {
+        var choiceEl = e.target.closest('.preview-choice');
+        if (choiceEl) {
+            var idx = parseInt(choiceEl.getAttribute('data-choice-idx'));
+            self.handlePreviewChoice(node, idx, choiceEl);
+        }
+    };
+
+    if (videoEl) {
+        this.previewState.videoTimeUpdater = function() { updateOverlays(videoEl.currentTime); };
+        videoEl.addEventListener('timeupdate', this.previewState.videoTimeUpdater);
+        
+        // Handle video ending - pause it instead of looping so we can read text/questions at the end
+        this.previewState.endedHandler = function() { videoEl.pause(); };
+        videoEl.addEventListener('ended', this.previewState.endedHandler);
+    } else {
+        var sceneTime = 0;
+        this.previewState.overlayTimer = setInterval(function() {
+            sceneTime += 0.1;
+            updateOverlays(sceneTime);
+            if(sceneTime > (parseFloat(node.duration) || 10)) {
+                clearInterval(self.previewState.overlayTimer);
+            }
+        }, 100);
+    }
+    
+    // Nav rendering
+    var navHtml = '';
+    if(this.previewState.history.length > 0) {
+      navHtml += '<button class="btn secondary" onclick="App.previewBack()">← Back</button>';
+    }
+    if(node.type === 'end') {
+      navHtml += '<button class="btn" onclick="App.restartPreview()">Restart</button>';
+    } else if(!node.choices || node.choices.length === 0) {
+      if(node.defaultNext) {
+        navHtml += '<button class="btn" onclick="App.previewNext()">Continue →</button>';
+      }
+    }
+    nav.innerHTML = navHtml;
+  },
+  
+  handlePreviewChoice: function(node, idx, choiceEl) {
+    var choice = node.choices[idx];
+    choiceEl.classList.add(choice.correct ? 'correct' : 'incorrect');
+    
+    var self = this;
+    setTimeout(function() {
+      self.previewState.history.push(node.id);
+      var nextId = choice.target || node.defaultNext;
+      if(nextId) {
+        var nextNode = self.project.nodes.find(n => n.id === nextId);
+        if(nextNode) {
+          self.renderPreviewNode(nextNode);
+          return;
+        }
+      }
+      self.closePreview();
+    }, 800);
+  },
+  
+  previewNext: function() {
+    var cn = this.previewState.currentNode;
+    if(!cn || !cn.defaultNext) return;
+    this.previewState.history.push(cn.id);
+    var nextNode = this.project.nodes.find(n => n.id === cn.defaultNext);
+    if(nextNode) {
+      this.previewState.currentNode = nextNode;
+      this.renderPreviewNode(nextNode);
+    }
+  },
+  
+  previewBack: function() {
+    if(this.previewState.history.length === 0) return;
+    var prevId = this.previewState.history.pop();
+    var prevNode = this.project.nodes.find(n => n.id === prevId);
+    if(prevNode) {
+      this.previewState.currentNode = prevNode;
+      this.renderPreviewNode(prevNode);
+    }
+  },
+  
+  restartPreview: function() {
+    var startNode = this.project.nodes.find(n => n.id === this.project.startNode);
+    if(startNode) {
+      this.previewState.history = [];
+      this.renderPreviewNode(startNode);
+    }
+  },
+  
+  cleanupPreviewTimers: function() {
+    if(this.previewState.overlayTimer) {
+      clearInterval(this.previewState.overlayTimer);
+      this.previewState.overlayTimer = null;
+    }
+    var videoEl = document.getElementById('previewVideo');
+    if (videoEl) {
+        if(this.previewState.videoTimeUpdater) videoEl.removeEventListener('timeupdate', this.previewState.videoTimeUpdater);
+        if(this.previewState.endedHandler) videoEl.removeEventListener('ended', this.previewState.endedHandler);
+        videoEl.pause();
+    }
+  },
+
+  closePreview: function() {
+    document.getElementById('previewModal').classList.remove('show');
+    this.cleanupPreviewTimers();
+  },
+  
+  // ---- REAL SAVES & EXPORTS ----
+  save: function(isExport = false) {
+    var self = this;
+    var ext = isExport ? '.zip' : '.lxr';
+    var defaultName = this.project.title.replace(/[^a-z0-9]/gi, '_') + ext;
+    var promptMsg = isExport ? 'Enter export filename:' : 'Enter filename for your project:';
+    var fileName = prompt(promptMsg, defaultName);
+    
+    if(!fileName) return;
+    if(!fileName.endsWith(ext)) fileName += ext;
+    
+    this.showLoader(true, 'Packaging ZIP file... (Large videos may take a moment)');
+    
+    var zip = new JSZip();
+    
+    // Save metadata without binary files
+    var projectData = JSON.parse(JSON.stringify(this.project, (k,v) => k === 'fileObj' ? undefined : v));
+    
+    projectData.assets.videos.forEach(v => {
+      delete v.data; delete v.url;
+      v.file = 'videos/' + v.name;
+    });
+    projectData.assets.images.forEach(i => {
+      delete i.data; delete i.url;
+      i.file = 'images/' + i.name;
+    });
+    
+    zip.file('project.json', JSON.stringify(projectData, null, 2));
+    
+    var videosFolder = zip.folder('videos');
+    this.project.assets.videos.forEach(video => {
+      if(video.fileObj) {
+        videosFolder.file(video.name, video.fileObj);
+      } else if (video.data) {
+        var base64 = video.data.split(',')[1];
+        if(base64) videosFolder.file(video.name, base64, {base64: true});
+      }
+      if(video.thumb && video.thumb.includes('base64,')) {
+        videosFolder.file(video.name + '.thumb.jpg', video.thumb.split(',')[1], {base64: true});
+      }
+    });
+    
+    var imagesFolder = zip.folder('images');
+    this.project.assets.images.forEach(img => {
+      if(img.fileObj) {
+        imagesFolder.file(img.name, img.fileObj);
+      } else if (img.data) {
+        var base64 = img.data.split(',')[1];
+        if(base64) imagesFolder.file(img.name, base64, {base64: true});
+      }
+    });
+    
+    zip.generateAsync({type: 'blob'}).then(function(blob) {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = fileName;
+      a.click();
+      self.showLoader(false);
+      self.showStatus('Project saved as ' + fileName);
+    }).catch(function(err) {
+      self.showLoader(false);
+      alert('Error creating zip: ' + err.message);
+    });
+  },
+  
+  load: function() { document.getElementById('loader').click(); },
+  
+  loadFile: function(e) {
+    var file = e.target.files[0];
+    if(!file) return;
+    
+    var self = this;
+    this.showLoader(true, 'Extracting project files...');
+    
+    var reader = new FileReader();
+    reader.onload = function(evt) {
+      JSZip.loadAsync(evt.target.result).then(function(zip) {
+        zip.file('project.json').async('string').then(function(projectStr) {
+          var loadedProject = JSON.parse(projectStr);
+          var promises = [];
+          
+          loadedProject.assets.videos.forEach(function(video) {
+            var f = zip.file(video.file);
+            if(f) {
+                var p = f.async('blob').then(function(blob) {
+                    video.fileObj = new File([blob], video.name, {type:'video/mp4'});
+                    video.url = URL.createObjectURL(video.fileObj);
+                    var thumbFile = zip.file(video.file + '.thumb.jpg');
+                    if(thumbFile) {
+                        return thumbFile.async('base64').then(function(thumbData) {
+                            video.thumb = 'data:image/jpeg;base64,' + thumbData;
+                        });
+                    } else {
+                        return self.generateThumb(video.url).then(t => { video.thumb = t; });
+                    }
+                });
+                promises.push(p);
+            }
+          });
+          
+          loadedProject.assets.images.forEach(function(img) {
+            var f = zip.file(img.file);
+            if(f) {
+                var mimeType = img.name.endsWith('.png') ? 'image/png' : 'image/jpeg';
+                var p = f.async('blob').then(function(blob) {
+                    img.fileObj = new File([blob], img.name, {type: mimeType});
+                    img.url = URL.createObjectURL(img.fileObj);
+                });
+                promises.push(p);
+            }
+          });
+          
+          Promise.all(promises).then(function() {
+            // BACKWARD COMPATIBILITY Upgrades
+            loadedProject.nodes.forEach(function(node) {
+              if(!node.textOverlays) node.textOverlays = [];
+              if(!node.imageOverlays) {
+                  if(node.images && node.images.length > 0 && typeof node.images[0] === 'string') {
+                      node.imageOverlays = node.images.map(imgId => ({ imageId: imgId, time: 0, duration: 5, x: 50, y: 50, scale: 1 }));
+                  } else {
+                      node.imageOverlays = [];
+                  }
+                  delete node.images;
+              }
+              if(!node.defaultNext && node.nextNode) { node.defaultNext = node.nextNode; delete node.nextNode; }
+            });
+            
+            self.project = loadedProject;
+            document.getElementById('projectTitle').value = self.project.title;
+            
+            self.renderCanvas();
+            self.updateStats();
+            self.updateAssetLists();
+            self.deselect();
+            
+            // Reset history stack
+            self.history = [];
+            self.historyIndex = -1;
+            self.saveState();
+            
+            self.showLoader(false);
+            self.showStatus('Project loaded successfully');
+          });
+        }).catch(function(err) {
+          self.showLoader(false);
+          alert('Invalid project structure');
+        });
+      }).catch(function(err) {
+        self.showLoader(false);
+        alert('Could not read ZIP file');
+      });
+    };
+    reader.readAsArrayBuffer(file);
+    e.target.value = '';
+  },
+  
+  export: function() {
+    // We now just use the identical Save logic but enforcing a .zip extension
+    this.save(true);
+  }
+};
+
+window.addEventListener('DOMContentLoaded', function() { App.init(); });
+</script>
+</body>
+</html>
