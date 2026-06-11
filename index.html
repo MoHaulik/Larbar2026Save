@@ -29,12 +29,30 @@ body{
 /* Layout */
 .app{display:flex;height:100vh}
 .panel{width:450px;background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;box-shadow:var(--shadow); z-index:20;}
-.canvas-wrap{flex:1;position:relative;overflow:hidden;background:var(--bg)}
+.canvas-wrap{flex:1;position:relative;overflow:hidden;background:var(--bg);cursor:grab}
+.canvas-wrap.panning{cursor:grabbing}
+/* FIX #3: the canvas is now a large WORLD surface moved by a translate+scale
+   transform (origin 0 0). Pan = translate, zoom = scale; wrap clips the view. */
 .canvas{
-  width:100%;height:100%;position:relative;
+  width:6000px;height:4000px;position:relative;
   background-image:radial-gradient(circle,#d4d4d8 1px,transparent 1px);
   background-size:20px 20px;
+  transform-origin:0 0;
+  will-change:transform;
 }
+
+/* FIX #3: pan/zoom view controls */
+.view-controls{
+  position:absolute;top:16px;left:16px;z-index:50;display:flex;gap:2px;
+  align-items:center;background:var(--surface);border:1px solid var(--border);
+  border-radius:8px;padding:4px;box-shadow:var(--shadow);
+}
+.view-controls button{
+  background:transparent;border:none;border-radius:6px;padding:4px 10px;
+  cursor:pointer;font-size:13px;color:var(--text);transition:background 0.2s;
+}
+.view-controls button:hover{background:#f6f8fa}
+.view-controls .zoom-label{font-size:11px;color:var(--muted);padding:0 6px;min-width:40px;text-align:center}
 
 /* Panel Sections */
 .panel-header{padding:20px;border-bottom:1px solid var(--border)}
@@ -335,6 +353,15 @@ label{
   
   <div class="canvas-wrap">
     <div id="canvas" class="canvas"></div>
+
+    <!-- FIX #3: zoom / fit controls -->
+    <div class="view-controls">
+      <button onclick="App.zoomBy(1/1.2)" title="Zoom out">−</button>
+      <span class="zoom-label" id="zoomLabel">100%</span>
+      <button onclick="App.zoomBy(1.2)" title="Zoom in">＋</button>
+      <button onclick="App.fitView()" title="Fit all nodes in view">⊞ Fit</button>
+      <button onclick="App.resetView()" title="Reset pan &amp; zoom">1:1</button>
+    </div>
     
     <div class="add-menu">
       <div id="addOptions" class="add-options">
@@ -351,7 +378,11 @@ label{
   <div class="preview-content">
     <div class="preview-header">
       <h2 id="previewTitle">Preview</h2>
-      <button class="btn secondary" onclick="App.closePreview()">Close</button>
+      <div style="display:flex; gap:8px;">
+        <!-- FIX #4: headset safe-zone guide toggle -->
+        <button class="btn secondary" id="safeZoneToggle" onclick="App.toggleSafeZone()">🥽 Headset Guide: On</button>
+        <button class="btn secondary" onclick="App.closePreview()">Close</button>
+      </div>
     </div>
     <div class="preview-body" id="previewBody">
       <!-- Dynamic preview content -->
@@ -371,6 +402,12 @@ label{
 </div>
 
 <script>
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
+
 const App = {
   project: {
     title: "My 360° Scenario",
@@ -384,23 +421,30 @@ const App = {
   historyIndex: -1,
   isUndoing: false,
 
+  // FIX #3: camera state. screen = world * scale + (x, y)
+  view: { x: 0, y: 0, scale: 1 },
+
+  // FIX #4: headset safe-zone guide visibility in preview
+  safeZoneVisible: true,
+
   selectedNode: null,
   dragging: null,
   dragOffset: {x:0, y:0},
+  _assetsNeedRelink: false,
   previewState: {
     currentNode: null,
     history: [],
     videoTime: 0,
     overlayTimer: null,
-    videoTimeUpdater: null,
-    endedHandler: null
+    videoFailed: false
   },
   
   init: function() {
     var self = this;
-    document.getElementById('canvas').addEventListener('click', function(e) {
-      if(e.target.id === 'canvas') self.deselect();
-    });
+
+    // FIX #3: pan (drag empty canvas) + wheel zoom. This also takes over the
+    // old click-to-deselect: a "click" is just a pan that moved < 4px.
+    this.initPanZoom();
     
     document.getElementById('projectTitle').addEventListener('input', function(e) {
       self.project.title = e.target.value;
@@ -412,19 +456,28 @@ const App = {
       }
     });
     
-    // Check if we have an autosave draft
+    // Check if we have an autosave draft (LAYOUT ONLY — media never persists to localStorage)
     var draft = localStorage.getItem('lxr_autosave');
     if (draft) {
         try {
             var parsed = JSON.parse(draft);
             if (parsed.nodes && parsed.nodes.length > 0) {
                 this.project = parsed;
+                if (!this.project.assets) this.project.assets = { videos: [], images: [] };
+                if (!this.project.assets.videos) this.project.assets.videos = [];
+                if (!this.project.assets.images) this.project.assets.images = [];
+                // Defensive: neutralise any binary leftovers, including the legacy
+                // "fileObj:{}" garbage older builds wrote (that empty object is what
+                // made JSZip throw "Can't read the data of videos/...mp4" on export).
+                this.project.assets.videos.forEach(function(v){ v.fileObj = null; v.url = null; v.thumb = null; });
+                this.project.assets.images.forEach(function(i){ i.fileObj = null; i.url = null; });
+                this._assetsNeedRelink = (this.project.assets.videos.length + this.project.assets.images.length) > 0;
                 document.getElementById('projectTitle').value = this.project.title;
-                // Files/Blobs can't be stored in localStorage, so assets list won't have the real files, 
-                // but nodes and structure are recovered!
             }
         } catch(e) {}
-    } else {
+    }
+
+    if (!this.project.nodes || this.project.nodes.length === 0) {
         // Start with a video node if new
         this.addNode('video', 100, 150, true);
     }
@@ -433,6 +486,13 @@ const App = {
     this.updateStats();
     this.updateAssetLists();
     this.saveState();
+
+    // FIX #3: restored multi-node drafts open framed; fresh projects stay 1:1.
+    if (this.project.nodes.length > 1) this.fitView(); else this.applyView();
+
+    if (this._assetsNeedRelink) {
+        this.showStatus('Recovered project layout — open your saved .zip (Load) to restore videos & images');
+    }
   },
 
   // ---- UNDO & AUTOSAVE SYSTEM ----
@@ -444,27 +504,51 @@ const App = {
           this.history = this.history.slice(0, this.historyIndex + 1);
       }
 
-      // Deep clone project structurally, ignore real file binary blobs to prevent memory leak
-      var clone = JSON.parse(JSON.stringify(this.project, (key, value) => {
-          if (key === 'fileObj') return undefined; 
+      var self = this;
+
+      // ---- In-memory UNDO clone ----
+      // Strip File blobs for the structural clone, then re-attach the REAL File
+      // references so undo can still play/export media within this session.
+      var clone = JSON.parse(JSON.stringify(this.project, function(key, value) {
+          if (key === 'fileObj') return undefined;
           return value;
       }));
-
-      // Re-attach File references manually for memory runtime
-      clone.assets.videos.forEach(v => {
-          let orig = this.project.assets.videos.find(o => o.id === v.id);
+      clone.assets.videos.forEach(function(v) {
+          var orig = self.project.assets.videos.find(function(o){ return o.id === v.id; });
           if (orig) v.fileObj = orig.fileObj;
       });
-      clone.assets.images.forEach(img => {
-          let orig = this.project.assets.images.find(o => o.id === img.id);
+      clone.assets.images.forEach(function(img) {
+          var orig = self.project.assets.images.find(function(o){ return o.id === img.id; });
           if (orig) img.fileObj = orig.fileObj;
       });
 
       this.history.push(clone);
       this.historyIndex++;
 
-      // Autosave lightweight structure to localStorage (no binary)
-      localStorage.setItem('lxr_autosave', JSON.stringify(clone));
+      // Cap the undo stack — each snapshot still carries every thumbnail data URL,
+      // so an unbounded stack leaks memory on long sessions with many clips.
+      var MAX_HISTORY = 50;
+      if (this.history.length > MAX_HISTORY) {
+          this.history.splice(0, this.history.length - MAX_HISTORY);
+      }
+      this.historyIndex = this.history.length - 1;
+
+      // ---- localStorage autosave: STRUCTURE ONLY ----
+      // CRITICAL FIX: never serialize File / blob URLs / base64 here.
+      //   * A File JSON.stringifies to {} . On reload that became a *truthy*
+      //     fileObj:{}, which is exactly what crashed the ZIP export.
+      //   * Big base64 thumbnails blow the ~5MB quota on large projects, which
+      //     silently broke autosave (and surfaced as "preview breaks at scale").
+      // Persisting layout only keeps the autosave tiny, safe and quota-proof.
+      try {
+          var light = JSON.stringify(this.project, function(key, value) {
+              if (key === 'fileObj' || key === 'url' || key === 'data' || key === 'thumb') return undefined;
+              return value;
+          });
+          localStorage.setItem('lxr_autosave', light);
+      } catch (e) {
+          /* best-effort: quota exceeded / private mode -> skip autosave */
+      }
   },
 
   undo: function() {
@@ -477,12 +561,12 @@ const App = {
           document.getElementById('projectTitle').value = this.project.title;
           
           // Re-attach blobs
-          this.project.assets.videos.forEach(v => {
-              let orig = restoredState.assets.videos.find(o => o.id === v.id);
+          this.project.assets.videos.forEach(function(v) {
+              var orig = restoredState.assets.videos.find(function(o){ return o.id === v.id; });
               if (orig) v.fileObj = orig.fileObj;
           });
-          this.project.assets.images.forEach(img => {
-              let orig = restoredState.assets.images.find(o => o.id === img.id);
+          this.project.assets.images.forEach(function(img) {
+              var orig = restoredState.assets.images.find(function(o){ return o.id === img.id; });
               if (orig) img.fileObj = orig.fileObj;
           });
 
@@ -508,8 +592,15 @@ const App = {
   
   // ---- NODE MANAGEMENT ----
   addNode: function(type, x, y, skipSave) {
-    x = x || 100 + Math.random() * 400;
-    y = y || 100 + Math.random() * 300;
+    // FIX #3: spawn in the middle of the CURRENT viewport (pan/zoom aware),
+    // so a new node never materialises off-screen.
+    if (x === undefined || y === undefined) {
+      var wrap = document.querySelector('.canvas-wrap');
+      var cx = (wrap.clientWidth / 2 - this.view.x) / this.view.scale;
+      var cy = (wrap.clientHeight / 2 - this.view.y) / this.view.scale;
+      x = Math.max(0, cx - 80 + (Math.random() * 120 - 60));
+      y = Math.max(0, cy - 60 + (Math.random() * 80 - 40));
+    }
     
     var node = {
       id: 'node_' + Date.now() + Math.random().toString(36).substr(2,4),
@@ -581,7 +672,7 @@ const App = {
     
     el.innerHTML = thumb +
       '<div class="node-content">' +
-        '<div class="node-title">' + node.title + '</div>' +
+        '<div class="node-title">' + esc(node.title) + '</div>' +
         '<div class="node-type">' + node.type.toUpperCase() + '</div>' +
         iconsHtml +
       '</div>' +
@@ -619,13 +710,17 @@ const App = {
   
   // ---- INSPECTOR & EDITING ----
   showInspector: function(node) {
+    // FIX #5: hand-edited / foreign project files can carry a question without
+    // a choices array — self-heal here so .length / .forEach never throw.
+    if (!Array.isArray(node.choices)) node.choices = [];
+
     var inspector = document.getElementById('inspector');
     document.getElementById('defaultView').style.display = 'none';
     
     var html = '<div class="field-group">';
     html += '<h3>📝 ' + node.type.charAt(0).toUpperCase() + node.type.slice(1) + ' Properties</h3>';
     html += '<label>Title</label>';
-    html += '<input value="' + node.title + '" onchange="App.updateNode(\'title\', this.value)">';
+    html += '<input value="' + esc(node.title) + '" onchange="App.updateNode(\'title\', this.value)">';
     
     if(node.type !== 'end') {
       html += '<label style="margin-top:8px;">Duration (seconds)</label>';
@@ -645,7 +740,7 @@ const App = {
       html += '<option value="">No video</option>';
       for(var i = 0; i < this.project.assets.videos.length; i++) {
         var v = this.project.assets.videos[i];
-        html += '<option value="' + v.id + '"' + (node.video === v.id ? ' selected' : '') + '>' + v.name + '</option>';
+        html += '<option value="' + v.id + '"' + (node.video === v.id ? ' selected' : '') + '>' + esc(v.name) + '</option>';
       }
       html += '</select>';
       html += '</div>';
@@ -666,7 +761,7 @@ const App = {
           html += '<select onchange="App.updateOverlay(\'image\', ' + imgIdx + ', \'imageId\', this.value)" style="flex:1;">';
           html += '<option value="">Select Image...</option>';
           this.project.assets.images.forEach(a => {
-            html += '<option value="' + a.id + '"' + (io.imageId === a.id ? ' selected' : '') + '>' + a.name + '</option>';
+            html += '<option value="' + a.id + '"' + (io.imageId === a.id ? ' selected' : '') + '>' + esc(a.name) + '</option>';
           });
           html += '</select>';
           html += '<button class="overlay-remove" onclick="App.removeOverlay(\'image\', ' + imgIdx + ')">×</button>';
@@ -697,7 +792,7 @@ const App = {
         for(var t = 0; t < node.textOverlays.length; t++) {
           var overlay = node.textOverlays[t];
           html += '<div class="overlay-item">';
-          html += '<textarea rows="2" placeholder="Text content..." onchange="App.updateOverlay(\'text\', ' + t + ', \'text\', this.value)">' + (overlay.text || '') + '</textarea>';
+          html += '<textarea rows="2" placeholder="Text content..." onchange="App.updateOverlay(\'text\', ' + t + ', \'text\', this.value)">' + esc(overlay.text || '') + '</textarea>';
           
           html += '<div class="overlay-controls" style="margin-top:4px; flex-wrap:wrap;">';
           html += '<label style="margin:0">Start (sec): <input type="number" step="0.5" value="'+(overlay.time !== undefined ? overlay.time : 0)+'" onchange="App.updateOverlay(\'text\', '+t+', \'time\', this.value)"></label>';
@@ -724,7 +819,7 @@ const App = {
       html += '<div class="field-group">';
       html += '<h3>❓ Question & Navigation</h3>';
       html += '<label>Question (optional)</label>';
-      html += '<textarea rows="2" placeholder="Ask a question..." onchange="App.updateNode(\'question\', this.value)">' + (node.question || '') + '</textarea>';
+      html += '<textarea rows="2" placeholder="Ask a question..." onchange="App.updateNode(\'question\', this.value)">' + esc(node.question || '') + '</textarea>';
       
       if(node.question) {
         html += '<div class="overlay-controls" style="margin-top:8px;">';
@@ -744,13 +839,13 @@ const App = {
           var c = node.choices[k];
           html += '<div class="overlay-item" style="flex-direction:row; align-items:center;">';
           html += '<input type="checkbox" title="Correct answer"' + (c.correct ? ' checked' : '') + ' onchange="App.updateChoice(' + k + ', \'correct\', this.checked)" style="width:auto;">';
-          html += '<input type="text" value="' + c.label + '" placeholder="Answer..." onchange="App.updateChoice(' + k + ', \'label\', this.value)" style="flex:1;">';
+          html += '<input type="text" value="' + esc(c.label) + '" placeholder="Answer..." onchange="App.updateChoice(' + k + ', \'label\', this.value)" style="flex:1;">';
           html += '<select title="Navigate to" onchange="App.updateChoice(' + k + ', \'target\', this.value)" style="width:110px;">';
           html += '<option value="">→ Default</option>';
           for(var m = 0; m < this.project.nodes.length; m++) {
             var n = this.project.nodes[m];
             if(n.id !== node.id) {
-              html += '<option value="' + n.id + '"' + (c.target === n.id ? ' selected' : '') + '>' + n.title + '</option>';
+              html += '<option value="' + n.id + '"' + (c.target === n.id ? ' selected' : '') + '>' + esc(n.title) + '</option>';
             }
           }
           html += '</select>';
@@ -768,7 +863,7 @@ const App = {
       for(var q = 0; q < this.project.nodes.length; q++) {
         var nav = this.project.nodes[q];
         if(nav.id !== node.id) {
-          html += '<option value="' + nav.id + '"' + (node.defaultNext === nav.id ? ' selected' : '') + '>' + nav.title + '</option>';
+          html += '<option value="' + nav.id + '"' + (node.defaultNext === nav.id ? ' selected' : '') + '>' + esc(nav.title) + '</option>';
         }
       }
       html += '</select>';
@@ -934,14 +1029,19 @@ const App = {
     this.saveState();
   },
   
-  // ---- CANVAS & DRAG ----
+  // ---- CANVAS, DRAG & VIEW (FIX #3) ----
+  // Transform model: screen = world * view.scale + view.(x,y), origin 0 0.
+  // getBoundingClientRect() of #canvas already includes the pan translation,
+  // so cursor → world is just (client - rect) / scale.
   startDrag: function(e, node) {
     e.preventDefault();
     this.dragging = node;
     var rect = e.target.closest('.node').getBoundingClientRect();
+    // Screen px → world px: unscale the grab offset or the node jumps under
+    // the cursor at any zoom level other than 100%.
     this.dragOffset = {
-      x: e.clientX - rect.left,
-      y: e.clientY - rect.top
+      x: (e.clientX - rect.left) / this.view.scale,
+      y: (e.clientY - rect.top) / this.view.scale
     };
     
     var self = this;
@@ -960,8 +1060,10 @@ const App = {
   onDrag: function(e) {
     if(!this.dragging) return;
     var canvas = document.getElementById('canvas').getBoundingClientRect();
-    this.dragging.x = e.clientX - canvas.left - this.dragOffset.x;
-    this.dragging.y = e.clientY - canvas.top - this.dragOffset.y;
+    var s = this.view.scale;
+    // Clamp ≥ 0 so a node can never be flung into unrecoverable negative space.
+    this.dragging.x = Math.max(0, (e.clientX - canvas.left) / s - this.dragOffset.x);
+    this.dragging.y = Math.max(0, (e.clientY - canvas.top) / s - this.dragOffset.y);
     
     var el = document.getElementById(this.dragging.id);
     if(el) {
@@ -970,6 +1072,95 @@ const App = {
     }
     
     this.updateConnections();
+  },
+
+  initPanZoom: function() {
+    var self = this;
+    var wrap = document.querySelector('.canvas-wrap');
+
+    // Pan: left/middle-drag on empty canvas. A "pan" under 4px of travel is a
+    // click → deselect (replaces the old canvas click listener, which would
+    // otherwise deselect after every pan gesture).
+    wrap.addEventListener('mousedown', function(e) {
+      if (e.button !== 0 && e.button !== 1) return;
+      if (e.target.closest('.node') || e.target.closest('.add-menu') || e.target.closest('.view-controls')) return;
+      e.preventDefault();
+      var startX = e.clientX, startY = e.clientY;
+      var origX = self.view.x, origY = self.view.y;
+      var moved = false;
+      wrap.classList.add('panning');
+      var move = function(ev) {
+        var dx = ev.clientX - startX, dy = ev.clientY - startY;
+        if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
+        self.view.x = origX + dx;
+        self.view.y = origY + dy;
+        self.applyView();
+      };
+      var up = function() {
+        document.removeEventListener('mousemove', move);
+        document.removeEventListener('mouseup', up);
+        wrap.classList.remove('panning');
+        if (!moved) self.deselect();
+      };
+      document.addEventListener('mousemove', move);
+      document.addEventListener('mouseup', up);
+    });
+
+    // Wheel zoom, anchored on the cursor.
+    wrap.addEventListener('wheel', function(e) {
+      e.preventDefault();
+      var rect = wrap.getBoundingClientRect();
+      self.zoomAt(e.deltaY < 0 ? 1.1 : 1/1.1, e.clientX - rect.left, e.clientY - rect.top);
+    }, { passive: false });
+  },
+
+  applyView: function() {
+    document.getElementById('canvas').style.transform =
+      'translate(' + this.view.x + 'px,' + this.view.y + 'px) scale(' + this.view.scale + ')';
+    var z = document.getElementById('zoomLabel');
+    if (z) z.textContent = Math.round(this.view.scale * 100) + '%';
+  },
+
+  zoomAt: function(factor, px, py) {
+    // Keep the world point under (px, py) stationary while scaling.
+    var old = this.view.scale;
+    var next = Math.min(2.5, Math.max(0.2, old * factor));
+    this.view.x = px - (px - this.view.x) * (next / old);
+    this.view.y = py - (py - this.view.y) * (next / old);
+    this.view.scale = next;
+    this.applyView();
+  },
+
+  zoomBy: function(factor) {
+    var wrap = document.querySelector('.canvas-wrap');
+    this.zoomAt(factor, wrap.clientWidth / 2, wrap.clientHeight / 2);
+  },
+
+  fitView: function() {
+    var wrap = document.querySelector('.canvas-wrap');
+    var ns = this.project.nodes;
+    if (!ns.length) { this.resetView(); return; }
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    ns.forEach(function(n) {
+      minX = Math.min(minX, n.x); minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + 160); maxY = Math.max(maxY, n.y + 120);
+    });
+    var pad = 60;
+    var s = Math.min(
+      (wrap.clientWidth - pad * 2) / Math.max(1, maxX - minX),
+      (wrap.clientHeight - pad * 2) / Math.max(1, maxY - minY),
+      1.25
+    );
+    s = Math.max(0.2, Math.min(2.5, s));
+    this.view.scale = s;
+    this.view.x = (wrap.clientWidth - (maxX - minX) * s) / 2 - minX * s;
+    this.view.y = (wrap.clientHeight - (maxY - minY) * s) / 2 - minY * s;
+    this.applyView();
+  },
+
+  resetView: function() {
+    this.view = { x: 0, y: 0, scale: 1 };
+    this.applyView();
   },
   
   updateConnections: function() {
@@ -1000,19 +1191,17 @@ const App = {
   },
   
   drawConnection: function(fromId, toId, type) {
-    var from = document.getElementById(fromId);
-    var to = document.getElementById(toId);
+    // FIX #3: endpoints come from MODEL coordinates, not getBoundingClientRect.
+    // The SVG lives inside #canvas, so the pan/zoom transform applies to it for
+    // free and the old screen-space rect math (which double-transformed under
+    // zoom and depended on layout flushes mid-drag) is gone. Node cards are a
+    // fixed 160×120 → centres are x+80 / y+60.
+    var from = this.project.nodes.find(function(n) { return n.id === fromId; });
+    var to = this.project.nodes.find(function(n) { return n.id === toId; });
     if(!from || !to) return;
     
-    var canvas = document.getElementById('canvas');
-    var rect = canvas.getBoundingClientRect();
-    var fromRect = from.getBoundingClientRect();
-    var toRect = to.getBoundingClientRect();
-    
-    var x1 = fromRect.left - rect.left + fromRect.width/2;
-    var y1 = fromRect.top - rect.top + fromRect.height/2;
-    var x2 = toRect.left - rect.left + toRect.width/2;
-    var y2 = toRect.top - rect.top + toRect.height/2;
+    var x1 = from.x + 80, y1 = from.y + 60;
+    var x2 = to.x + 80,   y2 = to.y + 60;
     
     var container = document.createElement('div');
     container.className = 'connection ' + type;
@@ -1021,7 +1210,6 @@ const App = {
     var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     
     var dx = x2 - x1;
-    var dy = y2 - y1;
     var c1x = x1 + dx * 0.3;
     var c1y = y1;
     var c2x = x2 - dx * 0.3;
@@ -1032,7 +1220,7 @@ const App = {
     
     svg.appendChild(path);
     container.appendChild(svg);
-    canvas.appendChild(container);
+    document.getElementById('canvas').appendChild(container);
   },
   
   // ---- ASSETS ----
@@ -1041,23 +1229,37 @@ const App = {
     var files = Array.from(e.target.files);
     if(files.length === 0) return;
     
-    this.showStatus('Processing videos...');
-    
     files.forEach(function(file) {
-      // Use Blob URL instead of base64 to save memory & fix crash!
       var url = URL.createObjectURL(file);
+      var asset = {
+        id: 'v' + Date.now() + Math.random().toString(36).substr(2,4),
+        name: file.name,
+        fileObj: file, // Keep the real File alive in memory for this session
+        url: url,
+        thumb: null
+      };
+      // FIX #1: push the asset IMMEDIATELY and unconditionally. The old code
+      // pushed inside generateThumb().then(); for HEVC/H.265 clips (common from
+      // 360 cameras) Chrome fires neither loadeddata nor error, the promise
+      // never settled, and the clip silently vanished after "Added 1 video(s)".
+      // The thumbnail is now a cosmetic upgrade that lands later — or never.
+      self.project.assets.videos.push(asset);
+      
       self.generateThumb(url).then(function(thumb) {
-        self.project.assets.videos.push({
-          id: 'v' + Date.now() + Math.random().toString(36).substr(2,4),
-          name: file.name,
-          fileObj: file, // Keep the real file!
-          url: url,
-          thumb: thumb
-        });
+        if (!thumb) return; // no preview frame — asset still fully usable
+        // Look the asset up by id: undo/redo clones objects, so the closure
+        // reference may be stale by the time the thumbnail arrives.
+        var a = self.project.assets.videos.find(function(v) { return v.id === asset.id; });
+        if (!a) return; // deleted/undone meanwhile
+        a.thumb = thumb;
         self.updateAssetLists();
-        self.saveState();
+        self.project.nodes.forEach(function(n) { if (n.video === a.id) self.createNodeElement(n); });
       });
     });
+    
+    this._assetsNeedRelink = false;
+    this.updateAssetLists();
+    this.saveState();
     this.showStatus('Added ' + files.length + ' video(s)');
     e.target.value = '';
   },
@@ -1084,19 +1286,46 @@ const App = {
   },
   
   generateThumb: function(videoUrl) {
+    // FIX #1 + #2: this promise now ALWAYS settles, and it grabs a real frame.
+    //  #1 — 3s killswitch: HEVC (and other undecodable codecs) can stall in
+    //       Chrome without firing loadeddata OR error; the killswitch resolves
+    //       null so callers never hang. Never gate asset existence on this.
+    //  #2 — the old code set currentTime=1 before metadata existed and drew on
+    //       loadeddata (frame 0 → black thumbs). Now: loadedmetadata → seek to
+    //       min(1s, duration/2) → draw inside 'seeked', when the target frame
+    //       is actually decoded.
     return new Promise(function(resolve) {
       var video = document.createElement('video');
+      var done = false;
+      var finish = function(result) {
+        if (done) return;
+        done = true;
+        clearTimeout(killswitch);
+        // Release the decoder slot (same rationale as the preview cleanup).
+        try { video.removeAttribute('src'); video.load(); } catch(e) {}
+        resolve(result);
+      };
+      var killswitch = setTimeout(function() { finish(null); }, 3000);
+      
+      video.muted = true;
+      video.preload = 'auto';
       video.src = videoUrl;
-      video.currentTime = 1;
-      video.addEventListener('loadeddata', function() {
-        var canvas = document.createElement('canvas');
-        canvas.width = 320;
-        canvas.height = 180;
-        var ctx = canvas.getContext('2d');
-        ctx.drawImage(video, 0, 0, 320, 180);
-        resolve(canvas.toDataURL('image/jpeg', 0.5));
+      
+      video.addEventListener('loadedmetadata', function() {
+        try {
+          video.currentTime = Math.min(1, (video.duration || 2) / 2);
+        } catch(e) { finish(null); }
       });
-      video.addEventListener('error', function() { resolve(null); });
+      video.addEventListener('seeked', function() {
+        try {
+          var canvas = document.createElement('canvas');
+          canvas.width = 320;
+          canvas.height = 180;
+          canvas.getContext('2d').drawImage(video, 0, 0, 320, 180);
+          finish(canvas.toDataURL('image/jpeg', 0.5));
+        } catch(e) { finish(null); }
+      });
+      video.addEventListener('error', function() { finish(null); });
     });
   },
   
@@ -1104,16 +1333,18 @@ const App = {
     document.getElementById('videoCount').textContent = this.project.assets.videos.length;
     document.getElementById('imageCount').textContent = this.project.assets.images.length;
 
+    var relink = this._assetsNeedRelink ? ' <span style="color:var(--red)">(re-load .zip)</span>' : '';
+
     var vList = document.getElementById('videoList');
     if(this.project.assets.videos.length > 0) {
-        vList.innerHTML = this.project.assets.videos.map(v => `<div class="asset-item-row" title="${v.name}">🎬 ${v.name}</div>`).join('');
+        vList.innerHTML = this.project.assets.videos.map(v => `<div class="asset-item-row" title="${esc(v.name)}">🎬 ${esc(v.name)}${(!v.fileObj && this._assetsNeedRelink)?relink:''}</div>`).join('');
     } else {
         vList.innerHTML = '<i>No videos uploaded yet</i>';
     }
 
     var iList = document.getElementById('imageList');
     if(this.project.assets.images.length > 0) {
-        iList.innerHTML = this.project.assets.images.map(i => `<div class="asset-item-row" title="${i.name}">🖼 ${i.name}</div>`).join('');
+        iList.innerHTML = this.project.assets.images.map(i => `<div class="asset-item-row" title="${esc(i.name)}">🖼 ${esc(i.name)}${(!i.fileObj && this._assetsNeedRelink)?relink:''}</div>`).join('');
     } else {
         iList.innerHTML = '<i>No images uploaded yet</i>';
     }
@@ -1131,7 +1362,7 @@ const App = {
     var status = document.getElementById('status');
     status.textContent = msg;
     status.classList.add('show');
-    setTimeout(function() { status.classList.remove('show'); }, 3000);
+    setTimeout(function() { status.classList.remove('show'); }, 3500);
   },
   
   showLoader: function(show, text) {
@@ -1153,37 +1384,76 @@ const App = {
       history: [],
       videoTime: 0,
       overlayTimer: null,
-      videoTimeUpdater: null,
-      endedHandler: null
+      videoFailed: false
     };
     
     document.getElementById('previewModal').classList.add('show');
     document.getElementById('previewTitle').textContent = 'Preview: ' + this.project.title;
     this.renderPreviewNode(startNode);
   },
+
+  // FIX #4: toggle the headset safe-zone guide
+  toggleSafeZone: function() {
+    this.safeZoneVisible = !this.safeZoneVisible;
+    var guide = document.getElementById('previewSafeZone');
+    if (guide) guide.style.display = this.safeZoneVisible ? 'block' : 'none';
+    var btn = document.getElementById('safeZoneToggle');
+    if (btn) btn.textContent = '🥽 Headset Guide: ' + (this.safeZoneVisible ? 'On' : 'Off');
+  },
   
   renderPreviewNode: function(node) {
+    // FIX #5: same self-heal as the inspector — foreign files may have a
+    // question with no choices array; updateOverlays below does node.choices.forEach.
+    if (!Array.isArray(node.choices)) node.choices = [];
+
     var body = document.getElementById('previewBody');
     var nav = document.getElementById('previewNav');
     var self = this;
     
     this.cleanupPreviewTimers();
+    this.previewState.currentNode = node;
     
     var html = '<div style="position:relative; display:inline-block; max-width:100%; max-height:100%;">';
     
     var hasVideo = false;
+    var videoMissing = false;
     if(node.video) {
       var videoAsset = this.project.assets.videos.find(v => v.id === node.video);
-      if(videoAsset) {
+      if(videoAsset && videoAsset.url) {
         hasVideo = true;
-        html += `<video class="preview-video" style="width:100%; max-width:800px; max-height:60vh; background:#000; border-radius:8px; display:block;" autoplay id="previewVideo">`;
-        html += `<source src="${videoAsset.url}" type="video/mp4"></video>`;
+        // muted + playsinline are REQUIRED for Chrome to honour autoplay; without
+        // them the clip never plays, so the time-gated question never appeared.
+        // No <source type>: setting src directly lets the browser sniff the blob,
+        // so WebM/MOV play correctly instead of being forced to video/mp4.
+        html += `<video class="preview-video" style="width:100%; max-width:800px; max-height:60vh; background:#000; border-radius:8px; display:block;" autoplay muted playsinline id="previewVideo" src="${esc(videoAsset.url)}"></video>`;
+      } else if (videoAsset) {
+        videoMissing = true;
       }
     }
     
     if(!hasVideo) {
-       html += `<div style="width:800px; height:450px; max-width:100%; max-height:60vh; background:#222; border-radius:8px; display:flex; align-items:center; justify-content:center; color:#666;">No Video Attached</div>`;
+       var msg = videoMissing
+         ? 'Video not loaded — open your saved .zip (Load) to restore it.<br><span style="font-size:12px;opacity:.7">You can still click through the scenario below.</span>'
+         : 'No Video Attached';
+       html += `<div style="width:800px; height:450px; max-width:100%; max-height:60vh; background:#222; border-radius:8px; display:flex; align-items:center; justify-content:center; color:#999; text-align:center; padding:20px;">${msg}</div>`;
     }
+
+    // FIX #4: HEADSET SAFE-ZONE GUIDE — matches the player's flat→arc mapping.
+    // The player projects this whole frame onto a forward arc: x 0→100 = yaw
+    // −45°→+45°, y 0→100 = pitch +25°→−25° (≈16:9). So the frame EDGE is the
+    // edge of the mapped arc — i.e. the periphery of the Quest's view when
+    // looking straight ahead. The green dashed box (~±25° yaw / ±15° pitch:
+    // 25/45 and 15/25 of the half-extents → 22%/20% insets) marks what is
+    // comfortably readable WITHOUT head-turning. Author questions/text inside
+    // the green box. Sits below the overlays layer so content stays on top.
+    html += `<div id="previewSafeZone" style="position:absolute; inset:0; pointer-events:none; border-radius:8px; overflow:hidden; display:${this.safeZoneVisible ? 'block' : 'none'};">
+      <div style="position:absolute; inset:0; box-shadow:inset 0 0 90px rgba(0,0,0,0.5);"></div>
+      <div style="position:absolute; inset:0; border:1px solid rgba(255,255,255,0.45); border-radius:8px;"></div>
+      <div style="position:absolute; left:22%; top:20%; right:22%; bottom:20%; border:2px dashed rgba(34,197,94,0.95); border-radius:10px;"></div>
+      <div style="position:absolute; left:50%; top:50%; width:16px; height:16px; transform:translate(-50%,-50%); border:2px solid rgba(255,255,255,0.85); border-radius:50%;"></div>
+      <div style="position:absolute; top:6px; left:50%; transform:translateX(-50%); font:600 10px/1.4 sans-serif; color:#fff; background:rgba(0,0,0,0.55); padding:2px 10px; border-radius:10px; white-space:nowrap;">frame edge = headset arc ±45° yaw / ±25° pitch</div>
+      <div style="position:absolute; top:calc(20% + 6px); left:50%; transform:translateX(-50%); font:600 10px/1.4 sans-serif; color:#4ade80; background:rgba(0,0,0,0.55); padding:2px 10px; border-radius:10px; white-space:nowrap;">comfort zone — readable without turning</div>
+    </div>`;
 
     // Absolute layer for all overlays
     html += '<div id="previewOverlaysLayer" style="position:absolute; top:0; left:0; width:100%; height:100%; pointer-events:none; overflow:hidden; border-radius:8px;"></div>';
@@ -1201,7 +1471,7 @@ const App = {
         (node.imageOverlays || []).forEach(io => {
             if (currentTime >= io.time && currentTime < (io.time + (io.duration || 5))) {
                 var imgA = self.project.assets.images.find(a => a.id === io.imageId);
-                if (imgA) {
+                if (imgA && imgA.url) {
                     layerHtml += `<img src="${imgA.url}" style="position:absolute; left:${io.x||50}%; top:${io.y||50}%; transform:translate(-50%, -50%) scale(${io.scale||1}); pointer-events:auto; max-width:50%; object-fit:contain; border-radius:8px; box-shadow:0 10px 30px rgba(0,0,0,0.5);">`;
                 }
             }
@@ -1210,17 +1480,17 @@ const App = {
         // Texts
         (node.textOverlays || []).forEach(to => {
             if (currentTime >= to.time && currentTime < (to.time + (to.duration || 3))) {
-                layerHtml += `<div style="position:absolute; left:${to.x||50}%; top:${to.y||50}%; transform:translate(-50%, -50%) scale(${to.scale||1}); background-color:${to.color||'#ffffff'}; color:${to.textColor||'#000000'}; padding:12px 20px; border-radius:8px; pointer-events:auto; text-align:center; box-shadow:0 10px 30px rgba(0,0,0,0.5); font-size:16px; font-weight:500; max-width:80%; word-wrap:break-word;">${to.text}</div>`;
+                layerHtml += `<div style="position:absolute; left:${to.x||50}%; top:${to.y||50}%; transform:translate(-50%, -50%) scale(${to.scale||1}); background-color:${to.color||'#ffffff'}; color:${to.textColor||'#000000'}; padding:12px 20px; border-radius:8px; pointer-events:auto; text-align:center; box-shadow:0 10px 30px rgba(0,0,0,0.5); font-size:16px; font-weight:500; max-width:80%; word-wrap:break-word;">${esc(to.text)}</div>`;
             }
         });
 
         // Question
         if (node.question && currentTime >= (node.questionTime || 0)) {
             var qHtml = `<div style="position:absolute; left:${node.questionX||50}%; top:${node.questionY||50}%; transform:translate(-50%, -50%) scale(${node.questionScale||1}); background:var(--surface); padding:20px; border-radius:12px; pointer-events:auto; text-align:center; box-shadow:0 10px 30px rgba(0,0,0,0.5); min-width:250px;">`;
-            qHtml += `<div style="font-size:16px; font-weight:600; margin-bottom:12px; color:var(--text);">${node.question}</div>`;
+            qHtml += `<div style="font-size:16px; font-weight:600; margin-bottom:12px; color:var(--text);">${esc(node.question)}</div>`;
             qHtml += `<div style="display:flex; flex-direction:column; gap:8px;">`;
             node.choices.forEach((c, idx) => {
-                qHtml += `<div class="preview-choice" data-choice-idx="${idx}">${c.label}</div>`;
+                qHtml += `<div class="preview-choice" data-choice-idx="${idx}">${esc(c.label)}</div>`;
             });
             qHtml += `</div></div>`;
             layerHtml += qHtml;
@@ -1238,23 +1508,45 @@ const App = {
         }
     };
 
+    // ---- ROBUST TIMING ----
+    // A single wall-clock ticker is the source of truth for overlay/question timing.
+    // If a real video is decoding we follow its currentTime; otherwise (video missing,
+    // codec/autoplay blocked, or decoder exhausted after navigating many clips) we fall
+    // back to wall-clock so the QUESTION STILL APPEARS and the scenario stays navigable.
+    // After the clip ENDS, currentTime freezes at duration, so we keep advancing on
+    // wall-clock from the end point — otherwise anything scheduled at/after runtime
+    // (e.g. a question placed "right after the clip") would never trigger.
+    this.previewState.videoFailed = false;
+    var endedAtWall = null;
     if (videoEl) {
-        this.previewState.videoTimeUpdater = function() { updateOverlays(videoEl.currentTime); };
-        videoEl.addEventListener('timeupdate', this.previewState.videoTimeUpdater);
-        
-        // Handle video ending - pause it instead of looping so we can read text/questions at the end
-        this.previewState.endedHandler = function() { videoEl.pause(); };
-        videoEl.addEventListener('ended', this.previewState.endedHandler);
-    } else {
-        var sceneTime = 0;
-        this.previewState.overlayTimer = setInterval(function() {
-            sceneTime += 0.1;
-            updateOverlays(sceneTime);
-            if(sceneTime > (parseFloat(node.duration) || 10)) {
-                clearInterval(self.previewState.overlayTimer);
-            }
-        }, 100);
+        videoEl.addEventListener('error', function(){ self.previewState.videoFailed = true; });
+        videoEl.addEventListener('ended', function(){
+            endedAtWall = (performance.now() - start) / 1000;
+            try { videoEl.pause(); } catch(e){}
+        });
+        var p = videoEl.play();
+        if (p && p.catch) p.catch(function(){ /* fallback clock covers blocked autoplay */ });
     }
+
+    var start = performance.now();
+    updateOverlays(0);
+    this.previewState.overlayTimer = setInterval(function(){
+        var wall = (performance.now() - start) / 1000;
+        var t;
+        if (endedAtWall != null && videoEl) {
+            t = (videoEl.duration || endedAtWall) + (wall - endedAtWall); // keep advancing past end
+        } else if (videoEl && !self.previewState.videoFailed && videoEl.currentTime > 0.05) {
+            t = videoEl.currentTime;
+        } else {
+            t = wall;
+        }
+        updateOverlays(t);
+        // For no-video scenes, stop ticking shortly after the scene duration.
+        if (!videoEl && wall > ((parseFloat(node.duration) || 10) + 1)) {
+            clearInterval(self.previewState.overlayTimer);
+            self.previewState.overlayTimer = null;
+        }
+    }, 100);
     
     // Nav rendering
     var navHtml = '';
@@ -1326,10 +1618,12 @@ const App = {
     }
     var videoEl = document.getElementById('previewVideo');
     if (videoEl) {
-        if(this.previewState.videoTimeUpdater) videoEl.removeEventListener('timeupdate', this.previewState.videoTimeUpdater);
-        if(this.previewState.endedHandler) videoEl.removeEventListener('ended', this.previewState.endedHandler);
-        videoEl.pause();
+        // Fully release the decoder — critical when stepping through many clips,
+        // otherwise the browser hits its simultaneous-decode cap and later videos
+        // silently refuse to play.
+        try { videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); } catch(e){}
     }
+    this.previewState.videoFailed = false;
   },
 
   closePreview: function() {
@@ -1338,8 +1632,8 @@ const App = {
   },
   
   // ---- REAL SAVES & EXPORTS ----
-  save: function(isExport = false) {
-    var self = this;
+  save: async function(isExport) {
+    isExport = !!isExport;
     var ext = isExport ? '.zip' : '.lxr';
     var defaultName = this.project.title.replace(/[^a-z0-9]/gi, '_') + ext;
     var promptMsg = isExport ? 'Enter export filename:' : 'Enter filename for your project:';
@@ -1348,58 +1642,103 @@ const App = {
     if(!fileName) return;
     if(!fileName.endsWith(ext)) fileName += ext;
     
-    this.showLoader(true, 'Packaging ZIP file... (Large videos may take a moment)');
+    this.showLoader(true, 'Packaging… reading media safely');
     
     var zip = new JSZip();
     
-    // Save metadata without binary files
-    var projectData = JSON.parse(JSON.stringify(this.project, (k,v) => k === 'fileObj' ? undefined : v));
-    
-    projectData.assets.videos.forEach(v => {
-      delete v.data; delete v.url;
-      v.file = 'videos/' + v.name;
-    });
-    projectData.assets.images.forEach(i => {
-      delete i.data; delete i.url;
-      i.file = 'images/' + i.name;
-    });
-    
-    zip.file('project.json', JSON.stringify(projectData, null, 2));
+    // project.json carries no binaries: strip File blobs AND base64 thumbs
+    // (thumbs are written as .thumb.jpg sidecars, so keeping them here would
+    // store every thumbnail twice and bloat the manifest).
+    var projectData = JSON.parse(JSON.stringify(this.project, function(k, v){
+      return (k === 'fileObj' || k === 'thumb') ? undefined : v;
+    }));
+    projectData.assets.videos.forEach(function(v){ delete v.data; delete v.url; v.file = 'videos/' + v.id + '_' + v.name.replace(/[\\/]/g,'_'); });
+    projectData.assets.images.forEach(function(i){ delete i.data; delete i.url; i.file = 'images/' + i.id + '_' + i.name.replace(/[\\/]/g,'_'); });
     
     var videosFolder = zip.folder('videos');
-    this.project.assets.videos.forEach(video => {
-      if(video.fileObj) {
-        videosFolder.file(video.name, video.fileObj);
-      } else if (video.data) {
-        var base64 = video.data.split(',')[1];
-        if(base64) videosFolder.file(video.name, base64, {base64: true});
-      }
-      if(video.thumb && video.thumb.includes('base64,')) {
-        videosFolder.file(video.name + '.thumb.jpg', video.thumb.split(',')[1], {base64: true});
-      }
-    });
-    
     var imagesFolder = zip.folder('images');
-    this.project.assets.images.forEach(img => {
-      if(img.fileObj) {
-        imagesFolder.file(img.name, img.fileObj);
-      } else if (img.data) {
-        var base64 = img.data.split(',')[1];
-        if(base64) imagesFolder.file(img.name, base64, {base64: true});
+    var missing = [];
+
+    // Resolve a *verified-readable* Blob for an asset. Returns null if unreadable.
+    // The slice(0,1) probe is the key fix: it catches a stale/garbage File handle
+    // BEFORE generateAsync, so one dead clip reports its name and is skipped instead
+    // of throwing "Can't read the data of videos/...mp4" and killing the whole export.
+    async function resolveBlob(a){
+      var blob = null;
+      if (a.fileObj instanceof Blob) {
+        blob = a.fileObj;
+      } else if (typeof a.url === 'string' && /^(blob:|https?:)/.test(a.url)) {
+        try { blob = await (await fetch(a.url)).blob(); } catch(e){ blob = null; }
+      } else if (typeof a.data === 'string' && a.data.indexOf('base64,') > -1) {
+        try {
+          var bin = atob(a.data.split('base64,')[1]);
+          var u8 = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+          blob = new Blob([u8]);
+        } catch(e){ blob = null; }
       }
-    });
-    
-    zip.generateAsync({type: 'blob'}).then(function(blob) {
+      if (!blob) return null;
+      try { await blob.slice(0, 1).arrayBuffer(); } catch(e){ return null; }
+      return blob;
+    }
+
+    try {
+      var vids = this.project.assets.videos;
+      for (var vi = 0; vi < vids.length; vi++) {
+        var v = vids[vi];
+        this.showLoader(true, 'Reading video ' + (vi + 1) + '/' + vids.length + ': ' + v.name);
+        var vblob = await resolveBlob(v);
+        var vpath = v.id + '_' + v.name.replace(/[\\/]/g,'_');
+        if (vblob) {
+          videosFolder.file(vpath, vblob);
+          if (v.thumb && v.thumb.indexOf('base64,') > -1) {
+            videosFolder.file(vpath + '.thumb.jpg', v.thumb.split('base64,')[1], { base64: true });
+          }
+        } else {
+          missing.push(v.name);
+        }
+      }
+
+      var imgs = this.project.assets.images;
+      for (var ii = 0; ii < imgs.length; ii++) {
+        var im = imgs[ii];
+        var iblob = await resolveBlob(im);
+        var ipath = im.id + '_' + im.name.replace(/[\\/]/g,'_');
+        if (iblob) imagesFolder.file(ipath, iblob);
+        else missing.push(im.name);
+      }
+
+      var totalAssets = vids.length + imgs.length;
+      if (totalAssets > 0 && missing.length === totalAssets) {
+        this.showLoader(false);
+        alert("None of the media could be read.\n\nThis almost always means the project was reopened after a page reload — browsers can't keep video files in memory across reloads.\n\nUse Load to reopen your saved .zip, then export again.");
+        return;
+      }
+
+      zip.file('project.json', JSON.stringify(projectData, null, 2));
+
+      // STORE (no deflate): mp4/webm/jpg/png are already compressed, so deflating 13
+      // large clips just burns CPU + RAM for ~0% gain — a big part of why export
+      // choked on large projects. streamFiles keeps peak memory down.
+      var blobOut = await zip.generateAsync({ type: 'blob', streamFiles: true, compression: 'STORE' });
+
       var a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
+      a.href = URL.createObjectURL(blobOut);
       a.download = fileName;
       a.click();
-      self.showLoader(false);
-      self.showStatus('Project saved as ' + fileName);
-    }).catch(function(err) {
-      self.showLoader(false);
+      setTimeout(function(){ URL.revokeObjectURL(a.href); }, 4000);
+
+      this.showLoader(false);
+      if (missing.length) {
+        this.showStatus('Saved — ' + missing.length + ' unreadable file(s) skipped');
+        alert("Saved, but these files couldn't be read and were left out:\n\n• " + missing.join("\n• ") + "\n\nRe-add them in Assets (or Load the original .zip), then export again.");
+      } else {
+        this.showStatus('Saved as ' + fileName);
+      }
+    } catch(err) {
+      this.showLoader(false);
       alert('Error creating zip: ' + err.message);
-    });
+    }
   },
   
   load: function() { document.getElementById('loader').click(); },
@@ -1417,12 +1756,17 @@ const App = {
         zip.file('project.json').async('string').then(function(projectStr) {
           var loadedProject = JSON.parse(projectStr);
           var promises = [];
+          var missing = [];
           
           loadedProject.assets.videos.forEach(function(video) {
             var f = zip.file(video.file);
             if(f) {
                 var p = f.async('blob').then(function(blob) {
-                    video.fileObj = new File([blob], video.name, {type:'video/mp4'});
+                    // Derive MIME from the extension instead of hardcoding mp4,
+                    // so WebM/MOV clips decode correctly.
+                    var vext = (video.name.split('.').pop() || '').toLowerCase();
+                    var vmime = vext === 'webm' ? 'video/webm' : (vext === 'mov' ? 'video/quicktime' : 'video/mp4');
+                    video.fileObj = new File([blob], video.name, { type: vmime });
                     video.url = URL.createObjectURL(video.fileObj);
                     var thumbFile = zip.file(video.file + '.thumb.jpg');
                     if(thumbFile) {
@@ -1434,6 +1778,8 @@ const App = {
                     }
                 });
                 promises.push(p);
+            } else {
+                missing.push(video.name);
             }
           });
           
@@ -1446,6 +1792,8 @@ const App = {
                     img.url = URL.createObjectURL(img.fileObj);
                 });
                 promises.push(p);
+            } else {
+                missing.push(img.name);
             }
           });
           
@@ -1453,6 +1801,11 @@ const App = {
             // BACKWARD COMPATIBILITY Upgrades
             loadedProject.nodes.forEach(function(node) {
               if(!node.textOverlays) node.textOverlays = [];
+              // FIX #5: hand-edited / foreign files can ship a question with no
+              // choices array — node.choices.length would throw in the inspector
+              // and node.choices.forEach in the preview. Our own exports always
+              // write choices: [], so this only fires on foreign data.
+              if(!Array.isArray(node.choices)) node.choices = [];
               if(!node.imageOverlays) {
                   if(node.images && node.images.length > 0 && typeof node.images[0] === 'string') {
                       node.imageOverlays = node.images.map(imgId => ({ imageId: imgId, time: 0, duration: 5, x: 50, y: 50, scale: 1 }));
@@ -1464,13 +1817,26 @@ const App = {
               if(!node.defaultNext && node.nextNode) { node.defaultNext = node.nextNode; delete node.nextNode; }
             });
             
+            // Bug 6: release the OUTGOING project's object URLs before we drop it,
+            // otherwise opening several .zip projects in one session leaks memory.
+            (self.project.assets.videos || []).forEach(function(v){
+              if (v.url && v.url.indexOf('blob:') === 0) URL.revokeObjectURL(v.url);
+            });
+            (self.project.assets.images || []).forEach(function(i){
+              if (i.url && i.url.indexOf('blob:') === 0) URL.revokeObjectURL(i.url);
+            });
+
             self.project = loadedProject;
+            self._assetsNeedRelink = missing.length > 0;
             document.getElementById('projectTitle').value = self.project.title;
             
             self.renderCanvas();
             self.updateStats();
             self.updateAssetLists();
             self.deselect();
+
+            // FIX #3: frame the whole imported graph immediately.
+            self.fitView();
             
             // Reset history stack
             self.history = [];
@@ -1478,7 +1844,13 @@ const App = {
             self.saveState();
             
             self.showLoader(false);
-            self.showStatus('Project loaded successfully');
+            // Bug 8: don't fail silently when the manifest references files the zip lacks.
+            if (missing.length) {
+              self.showStatus(missing.length + ' asset(s) missing from the project file');
+              alert("These files were referenced but not found in the .zip:\n\n• " + missing.join("\n• "));
+            } else {
+              self.showStatus('Project loaded successfully');
+            }
           });
         }).catch(function(err) {
           self.showLoader(false);
@@ -1494,8 +1866,8 @@ const App = {
   },
   
   export: function() {
-    // We now just use the identical Save logic but enforcing a .zip extension
-    this.save(true);
+    // Identical to Save but enforcing a .zip extension
+    return this.save(true);
   }
 };
 
